@@ -1,5 +1,12 @@
 # Unofficial Medicaid MCP Server
 
+## BioClaw setup
+
+Use Node.js 26 or later. Run `npm ci` and `npm test` in this checkout to build and run the offline tests. Start the stdio server with `npm start`.
+
+Federal methods use the Medicaid DKAN API. The NADAC and utilisation files cover 2024 to 2026. Select a publication year with `year`. Price comparisons paginate per search term. Enrollment comparisons default to the latest report for each state. Missing or suppressed amounts are returned as `null`. State formularies are separate downloads.
+
+
 > Model Context Protocol (MCP) server for Medicaid public data access via data.medicaid.gov and state formularies
 
 ## Features
@@ -19,25 +26,6 @@ Access Medicaid formularies for 5 states covering 43% of US Medicaid beneficiari
 - **State Drug Utilization** - Prescription volume by state, drug, and quarter (5.3M records)
 - **Enrollment Trends** - Monthly Medicaid/CHIP enrollment by state (all 50 states + territories)
 
-### Provider-Level Spending (DuckDB Extension)
-Provider-level Medicaid claims data from the HHS T-MSIS dataset (2018-2024, 227M rows). Queried locally via DuckDB on a 2.9 GB Parquet file — no API, reads only columns/rows needed per query (~50-500ms).
-
-- **`get_provider_spending`** - Filter by NPI, HCPCS code, and/or date range
-- **`get_provider_top_services`** - Top HCPCS codes by total payment for a provider
-- **`get_hcpcs_top_providers`** - Top providers by total payment for a HCPCS code
-- **`get_provider_spending_summary`** - Aggregate stats for a provider NPI
-
-**Setup:** Download the Parquet file first:
-```bash
-python scripts/download_medicaid_provider_spending.py
-```
-
-> **Note:** Provider spending methods are handled by the Python wrapper layer (DuckDB on local Parquet), not the Node.js MCP server. The wrapper routes these methods locally and forwards all other methods to Node.js as before.
-
-### Technical Features
-- **Hybrid Architecture** - Optimized data access: in-memory caching for small datasets, streaming API for large datasets
-- **Automatic Pricing Integration** - Formulary queries auto-enrich with NADAC pricing data
-- **Intelligent Enrichment** - Illinois formulary enhanced via cross-state NDC matching (CA/NY/OH sources)
 
 ## Usage
 
@@ -76,7 +64,7 @@ The server provides a single tool with multiple methods:
 - `ndc`: 11-digit NDC code
 - `requires_pa`: Prior authorization filter (true/false)
 - `has_ndc`: Filter for drugs with NDC codes (Illinois only)
-- `limit`: Max results (default: 10)
+- `limit`: Max results (default: 100)
 
 **State-Specific Parameters:**
 
@@ -108,7 +96,7 @@ New York:
 **Parameters:**
 - `drug_name`: Drug name (fuzzy match)
 - `ndc`: Specific 11-digit NDC code
-- `limit`: Max results (default: 10)
+- `limit`: Max results (default: 100)
 
 #### Enrollment Trends
 
@@ -154,69 +142,10 @@ New York:
 }
 ```
 
-#### Provider Spending (DuckDB)
 
-```javascript
-// Filter by HCPCS code
-{
-  "method": "get_provider_spending",
-  "hcpcs_code": "J3490",
-  "month_from": "2024-01",
-  "month_to": "2024-06",
-  "limit": 20
-}
+## Federal data
 
-// Top services for a provider
-{
-  "method": "get_provider_top_services",
-  "npi": "1730491945",
-  "limit": 10
-}
-
-// Top providers for a procedure code
-{
-  "method": "get_hcpcs_top_providers",
-  "hcpcs_code": "99213",
-  "limit": 10
-}
-
-// Provider aggregate summary
-{
-  "method": "get_provider_spending_summary",
-  "npi": "1730491945"
-}
-```
-
-**Common Parameters:**
-- `npi_role`: `"billing"` (default) or `"servicing"` — selects which NPI column to filter on
-
-## Architecture
-
-The server uses a hybrid data access strategy optimized for performance and memory efficiency:
-
-**Cached Datasets** - Small, frequently accessed data loaded into memory:
-- State formularies (CA, NY, OH, TX, IL) - Excel/CSV/JSON/Text parsing with TTL-based refresh
-- NADAC pricing (123 MB) - Weekly CSV download, cached for fast lookups
-- State enrollment (3.6 MB) - Monthly snapshots, cached for trend analysis
-
-**Streaming API** - Large datasets queried on-demand via CMS DKAN API:
-- Federal Upper Limits (196 MB, 2.1M records)
-- Drug Rebate Program (291 MB, ~3M records)
-- State Drug Utilization (192 MB, 5.3M records)
-
-**Memory Footprint**: ~215 MB total for cached datasets, minimal for API queries
-
-### Performance Characteristics
-
-| Dataset | Access Method | Typical Response Time |
-|---------|---------------|----------------------|
-| State Formularies | In-memory cache | <100ms |
-| NADAC Pricing | In-memory cache | <100ms (20-30s initial load) |
-| State Enrollment | In-memory cache | <50ms |
-| Federal Upper Limits | DKAN API streaming | 1-2s |
-| Drug Rebate Program | DKAN API streaming | 1-2s |
-| State Drug Utilization | DKAN API streaming | 1-2s |
-| Provider Spending | DuckDB on Parquet | 300-700ms |
+The federal methods use [Medicaid DKAN](https://data.medicaid.gov/about/api). Use `limit` and `offset` for pagination. Compare acquisition prices only after checking the pricing unit, effective date and publication year.
 
 ## Data Sources
 
@@ -228,11 +157,10 @@ The server uses a hybrid data access strategy optimized for performance and memo
 | Drug Rebate | Quarterly | ~3M records | CMS |
 | Drug Utilization | Quarterly | 5.3M records | CMS |
 | Enrollment | Monthly | All states | CMS |
-| Provider Spending | Periodic | 227M rows, 2018-2024 | HHS T-MSIS |
 
 ## Query Examples
 
-### State Formulary Search with Automatic Pricing
+### State Formulary Search
 
 ```javascript
 // Find GLP-1 drugs in California
@@ -242,7 +170,7 @@ The server uses a hybrid data access strategy optimized for performance and memo
   "generic_name": "semaglutide",
   "limit": 10
 }
-// Returns formulary data with automatic NADAC pricing integration
+// Query get_nadac_pricing separately for the returned NDC.
 ```
 
 ### Multi-State Enrollment Comparison
@@ -280,12 +208,6 @@ The server uses a hybrid data access strategy optimized for performance and memo
 - Multi-state pricing comparisons
 - Rebate program eligibility verification
 
-**Provider Analytics**
-- Cross-payer provider analysis (Medicaid + Medicare provider-level data)
-- Medicaid-specific prescriber targeting by HCPCS code
-- Provider-level geographic hotspot identification
-- HCPCS utilization patterns across billing vs servicing NPIs
-
 **Policy & Economics**
 - Medicaid expansion impact analysis
 - State enrollment forecasting and growth trends
@@ -293,4 +215,3 @@ The server uses a hybrid data access strategy optimized for performance and memo
 
 **Limitations**
 - Individual beneficiary claims require CMS Data Use Agreement (T-MSIS/TAF)
-- Provider spending data requires local Parquet download (2.9 GB) — not served by the Node.js MCP server directly

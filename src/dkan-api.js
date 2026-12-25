@@ -1,55 +1,53 @@
-/**
- * DKAN API Query Functions
- *
- * Alternative to CSV downloads - query data directly via DKAN API
- * Works for large datasets (drug utilization, drug rebate) without downloading entire files
- */
-
 const axios = require('axios');
-
-/**
- * Query DKAN datastore API using POST with conditions for server-side filtering
- * @param {string} datasetId - Dataset UUID
- * @param {Object} params - Query parameters
- * @param {Array} conditions - Array of filter conditions [{property, value, operator}]
- * @returns {Promise<Object>} Query results
- */
-async function queryDKAN(datasetId, params = {}, conditions = []) {
-  const url = `https://data.medicaid.gov/api/1/datastore/query/${datasetId}/0`;
-
-  try {
-    // Build POST body for server-side filtering
-    const postBody = {
-      limit: params.limit || 100,
-      offset: params.offset || 0
-    };
-
-    // Add conditions for server-side filtering (much more efficient than client-side)
-    if (conditions && conditions.length > 0) {
-      postBody.conditions = conditions;
-    }
-
-    const response = await axios.post(url, postBody, {
-      headers: { 'Content-Type': 'application/json' },
-      timeout: 60000  // Increased timeout for larger queries
-    });
-
-    return {
-      results: response.data.results || [],
-      count: response.data.count || 0,
-      schema: response.data.schema || {}
-    };
-
-  } catch (error) {
-    throw new Error(`DKAN API error: ${error.message}`);
-  }
+function numberOrNull(value) {
+  if (value == null || String(value).trim() === '') return null;
+  const n = Number(String(value).replaceAll(',', ''));
+  return Number.isFinite(n) ? n : null;
 }
-
-/**
- * Query drug utilization data via DKAN API with server-side filtering
- */
+async function queryDKAN(
+  datasetId,
+  { limit = 100, offset = 0, sort },
+  conditions = [],
+) {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  conditions.forEach(({ property, value, operator = '=' }, i) => {
+    params.set(`conditions[${i}][property]`, property);
+    params.set(`conditions[${i}][operator]`, operator);
+    params.set(`conditions[${i}][value]`, value);
+  });
+  if (sort) {
+    const sorts = Array.isArray(sort) ? sort : [sort];
+    sorts.forEach((property, i) => {
+      params.set(`sorts[${i}][property]`, property);
+      params.set(`sorts[${i}][order]`, 'desc');
+    });
+  }
+  const { data } = await axios.get(
+    `https://data.medicaid.gov/api/1/datastore/query/${datasetId}/0`,
+    { params, timeout: 30000 },
+  );
+  if (
+    !Array.isArray(data?.results) ||
+    !Number.isSafeInteger(numberOrNull(data.count)) ||
+    data.results.some(
+      (row) => !row || typeof row !== 'object' || Array.isArray(row),
+    )
+  )
+    throw new Error('Invalid Medicaid dataset response');
+  return { results: data.results, count: Number(data.count) };
+}
 async function queryDrugUtilization(params) {
-  const datasetId = '61729e5a-7aa8-448c-8903-ba3e0cd0ea3c'; // 2024 drug utilization
+  const year = params.year ?? 2026;
+  const datasetId = {
+    2024: '61729e5a-7aa8-448c-8903-ba3e0cd0ea3c',
+    2025: '158a1baa-5506-400a-8ec3-97756f0b0536',
+    2026: '2957a7f9-9a15-453e-9afd-3bbdcbac8fd3',
+  }[year];
+  if (!datasetId)
+    throw new Error('Supported utilisation years are 2024 to 2026');
 
   const userLimit = params.limit || 100;
 
@@ -61,7 +59,7 @@ async function queryDrugUtilization(params) {
     conditions.push({
       property: 'product_name',
       value: `%${params.drug_name.toUpperCase()}%`,
-      operator: 'LIKE'
+      operator: 'LIKE',
     });
   }
 
@@ -70,7 +68,7 @@ async function queryDrugUtilization(params) {
     conditions.push({
       property: 'state',
       value: params.state.toUpperCase(),
-      operator: '='
+      operator: '=',
     });
   }
 
@@ -79,7 +77,7 @@ async function queryDrugUtilization(params) {
     conditions.push({
       property: 'ndc',
       value: params.ndc,
-      operator: '='
+      operator: '=',
     });
   }
 
@@ -88,7 +86,7 @@ async function queryDrugUtilization(params) {
     conditions.push({
       property: 'year',
       value: String(params.year),
-      operator: '='
+      operator: '=',
     });
   }
 
@@ -97,38 +95,44 @@ async function queryDrugUtilization(params) {
     conditions.push({
       property: 'quarter',
       value: String(params.quarter),
-      operator: '='
+      operator: '=',
     });
   }
 
   // Query with server-side filtering
-  const response = await queryDKAN(datasetId, {
-    limit: userLimit,
-    offset: params.offset || 0
-  }, conditions);
+  const response = await queryDKAN(
+    datasetId,
+    {
+      limit: userLimit,
+      offset: params.offset || 0,
+    },
+    conditions,
+  );
 
   let results = response.results;
 
   return {
-    data: results.map(r => ({
+    data: results.map((r) => ({
       state: r.state,
       ndc: r.ndc,
-      product_name: (r.product_name || '').trim(),  // Trim whitespace from product names
+      product_name: (r.product_name || '').trim(), // Trim whitespace from product names
       labeler_code: r.labeler_code,
-      year: parseInt(r.year) || 0,
-      quarter: parseInt(r.quarter) || 0,
-      units_reimbursed: parseFloat(r.units_reimbursed) || 0,
-      number_of_prescriptions: parseInt(r.number_of_prescriptions) || 0,
-      total_amount_reimbursed: parseFloat(r.total_amount_reimbursed) || 0,
-      medicaid_amount_reimbursed: parseFloat(r.medicaid_amount_reimbursed) || 0,
-      utilization_type: r.utilization_type
+      year: numberOrNull(r.year),
+      quarter: numberOrNull(r.quarter),
+      units_reimbursed: numberOrNull(r.units_reimbursed),
+      number_of_prescriptions: numberOrNull(r.number_of_prescriptions),
+      total_amount_reimbursed: numberOrNull(r.total_amount_reimbursed),
+      medicaid_amount_reimbursed: numberOrNull(r.medicaid_amount_reimbursed),
+      suppression_used: r.suppression_used,
+      utilization_type: r.utilization_type,
     })),
     meta: {
       total_count: response.count,
       returned_count: results.length,
+      year,
       query_type: 'drug_utilization',
-      source: 'DKAN API'
-    }
+      source: 'DKAN API',
+    },
   };
 }
 
@@ -148,7 +152,7 @@ async function queryDrugRebate(params) {
     conditions.push({
       property: 'ndc',
       value: normalizedNdc,
-      operator: '='
+      operator: '=',
     });
   }
 
@@ -156,27 +160,33 @@ async function queryDrugRebate(params) {
     conditions.push({
       property: 'fda_product_name',
       value: `%${params.drug_name.toUpperCase()}%`,
-      operator: 'LIKE'
+      operator: 'LIKE',
     });
   }
 
+  if (params.rebate_year)
+    conditions.push({ property: 'year', value: String(params.rebate_year) });
   if (params.labeler_name) {
     conditions.push({
       property: 'labeler_name',
       value: `%${params.labeler_name.toUpperCase()}%`,
-      operator: 'LIKE'
+      operator: 'LIKE',
     });
   }
 
-  const response = await queryDKAN(datasetId, {
-    limit: userLimit,
-    offset: params.offset || 0
-  }, conditions);
+  const response = await queryDKAN(
+    datasetId,
+    {
+      limit: userLimit,
+      offset: params.offset || 0,
+    },
+    conditions,
+  );
 
   let results = response.results;
 
   return {
-    data: results.map(r => ({
+    data: results.map((r) => ({
       ndc: r.ndc,
       fda_product_name: r.fda_product_name,
       labeler_name: r.labeler_name,
@@ -192,14 +202,14 @@ async function queryDrugRebate(params) {
       clotting_factor_indicator: r.clotting_factor_indicator,
       pediatric_indicator: r.pediatric_indicator,
       year: r.year,
-      quarter: r.quarter
+      quarter: r.quarter,
     })),
     meta: {
       total_count: response.count,
       returned_count: results.length,
       query_type: 'drug_rebate',
-      source: 'DKAN API'
-    }
+      source: 'DKAN API',
+    },
   };
 }
 
@@ -216,88 +226,95 @@ async function queryFederalUpperLimits(params) {
 
   if (params.ingredient) {
     conditions.push({
-      property: 'Ingredient',
+      property: 'ingredient',
       value: `%${params.ingredient.toUpperCase()}%`,
-      operator: 'LIKE'
+      operator: 'LIKE',
     });
   }
 
   if (params.ndc) {
     conditions.push({
-      property: 'NDC',
-      value: params.ndc,
-      operator: '='
+      property: 'ndc',
+      value: params.ndc.replace(/^(\d{5})(\d{4})(\d{2})$/, '$1-$2-$3'),
+      operator: '=',
     });
   }
 
   if (params.strength) {
     conditions.push({
-      property: 'Strength',
+      property: 'strength',
       value: `%${params.strength.toUpperCase()}%`,
-      operator: 'LIKE'
+      operator: 'LIKE',
     });
   }
 
   if (params.dosage) {
     conditions.push({
-      property: 'Dosage',
+      property: 'dosage',
       value: `%${params.dosage.toUpperCase()}%`,
-      operator: 'LIKE'
+      operator: 'LIKE',
     });
   }
 
   if (params.year) {
     conditions.push({
-      property: 'Year',
+      property: 'year',
       value: String(params.year),
-      operator: '='
+      operator: '=',
     });
   }
 
   if (params.month) {
     conditions.push({
-      property: 'Month',
+      property: 'month',
       value: String(params.month),
-      operator: '='
+      operator: '=',
     });
   }
 
-  const response = await queryDKAN(datasetId, {
-    limit: userLimit,
-    offset: params.offset || 0
-  }, conditions);
+  const response = await queryDKAN(
+    datasetId,
+    {
+      limit: userLimit,
+      offset: params.offset || 0,
+    },
+    conditions,
+  );
 
   let results = response.results;
 
   return {
-    data: results.map(r => ({
+    data: results.map((r) => ({
       product_group: r['Product Group'] || r.product_group,
       ingredient: r.Ingredient || r.ingredient,
       strength: r.Strength || r.strength,
       dosage: r.Dosage || r.dosage,
       route: r.Route || r.route,
       mdr_unit_type: r['MDR Unit Type'] || r.mdr_unit_type,
-      weighted_avg_amps: parseFloat(r['Weighted Average of AMPs'] || r.weighted_avg_amps) || 0,
-      aca_ful: parseFloat(r['ACA FUL'] || r.aca_ful) || 0,
+      weighted_avg_amps: numberOrNull(r.weighted_average_of_amps),
+      aca_ful: numberOrNull(r.aca_ful),
       package_size: r['Package Size'] || r.package_size,
       ndc: r.NDC || r.ndc,
-      a_rated: r['A-Rated'] || r.a_rated,
-      multiplier: r['Multiplier Greater Than 175 Percent of Weighted Avg of AMPs'] || r.multiplier,
+      a_rated: r['A-Rated'] || r.arated,
+      multiplier:
+        r['Multiplier Greater Than 175 Percent of Weighted Avg of AMPs'] ||
+        r.multiplier_greater_than_175_percent_of_weighted_avg_of_amps,
       year: parseInt(r.Year || r.year),
-      month: parseInt(r.Month || r.month)
+      month: parseInt(r.Month || r.month),
     })),
     meta: {
       total_count: response.count,
       returned_count: results.length,
       query_type: 'federal_upper_limits',
-      source: 'DKAN API'
-    }
+      source: 'DKAN API',
+    },
   };
 }
 
 module.exports = {
+  numberOrNull,
   queryDKAN,
   queryDrugUtilization,
   queryDrugRebate,
-  queryFederalUpperLimits
+  queryFederalUpperLimits,
 };

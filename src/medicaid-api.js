@@ -1,334 +1,219 @@
-/**
- * Medicaid API Implementation
- *
- * CSV-based data retrieval from data.medicaid.gov
- * Uses in-memory caching with TTL for performance
- */
-
 const { cache } = require('./cache-manager');
 const { getDataset, getFormularyByState } = require('./datasets');
 const { downloadAndParseExcel, searchFormulary } = require('./excel-parser');
 const { downloadAndParseText, searchTexasFormulary } = require('./text-parser');
 const { downloadAndParseCSV } = require('./csv-parser');
 const { downloadAndParseJSON, searchOhioFormulary } = require('./json-parser');
-const { getEnrichedIllinoisFormulary, searchIllinoisFormulary } = require('./illinois-enrichment');
 const {
-  formatDateRange,
-  parseEnrollmentData,
-  parseNADACData,
-  parseDrugRebateData,
-  calculateGrowthRate,
-  groupByState,
-  getLatestDate,
-  getDateMonthsAgo,
-  validateStateCode,
-  formatResponse
-} = require('./utils');
-const { queryDrugRebate, queryDrugUtilization, queryFederalUpperLimits } = require('./dkan-api');
+  getEnrichedIllinoisFormulary,
+  searchIllinoisFormulary,
+} = require('./illinois-enrichment');
+const { formatResponse, groupByState } = require('./utils');
+const { queryDKAN, queryDrugRebate, numberOrNull } = require('./dkan-api');
 
-/**
- * Get NADAC data (downloads and caches CSV)
- */
-async function getNADACData() {
-  const dataset = getDataset('nadac');
-
-  if (!dataset.downloadUrl) {
-    throw new Error('NADAC CSV download URL not configured');
-  }
-
-  return cache.get('NADAC', async () => {
-    return cache.downloadAndParseCSV(dataset.downloadUrl, 'NADAC');
-  }, dataset.cacheTime);
-}
-
-/**
- * Get Enrollment data (downloads and caches CSV)
- */
-async function getEnrollmentData() {
-  const dataset = getDataset('enrollment');
-
-  if (!dataset.downloadUrl) {
-    throw new Error('Enrollment CSV download URL not configured');
-  }
-
-  return cache.get('ENROLLMENT', async () => {
-    return cache.downloadAndParseCSV(dataset.downloadUrl, 'Enrollment');
-  }, dataset.cacheTime);
-}
-
-/**
- * Get NADAC pricing data
- */
+const pricingYears = {
+  2024: '99315a95-37ac-4eee-946a-3c523b4c481e',
+  2025: 'f38d0706-1239-442c-a3cc-40ef1b686ac0',
+  2026: 'fbb83258-11c7-47f5-8b18-5f8e79f7e704',
+};
 async function getNADACPricing(params) {
-  const dataset = getDataset('nadac');
-  const allData = await getNADACData();
-
-  // Filter data based on parameters
-  let filtered = allData;
-
-  // Filter by NDC code (exact match)
-  if (params.ndc_code) {
-    const ndc = params.ndc_code.replace(/-/g, ''); // Remove dashes
-    filtered = filtered.filter(row => {
-      const rowNdc = (row['NDC'] || '').replace(/-/g, '');
-      return rowNdc === ndc;
+  if (
+    !params.year &&
+    params.start_date &&
+    params.end_date &&
+    params.start_date.slice(0, 4) !== params.end_date.slice(0, 4)
+  )
+    throw new Error(
+      'Select one NADAC publication year for a cross-year date range',
+    );
+  const year =
+    params.year ??
+    Number(
+      (
+        params.price_date ||
+        params.end_date ||
+        params.start_date ||
+        '2026'
+      ).slice(0, 4),
+    );
+  if (!pricingYears[year])
+    throw new Error('Supported NADAC files are 2024 to 2026');
+  const conditions = [];
+  if (params.ndc) conditions.push({ property: 'ndc', value: params.ndc });
+  if (params.drug_name)
+    conditions.push({
+      property: 'ndc_description',
+      value: '%' + params.drug_name.toUpperCase() + '%',
+      operator: 'LIKE',
     });
+  for (const [key, operator] of [
+    ['price_date', '='],
+    ['start_date', '>='],
+    ['end_date', '<='],
+  ]) {
+    if (params[key])
+      conditions.push({
+        property: 'effective_date',
+        operator,
+        value: params[key],
+      });
   }
-
-  // Filter by drug name (case-insensitive partial match)
-  if (params.drug_name) {
-    const searchTerm = params.drug_name.toLowerCase();
-    filtered = filtered.filter(row => {
-      const description = (row['NDC Description'] || '').toLowerCase();
-      return description.includes(searchTerm);
-    });
-  }
-
-  // Filter by date
-  if (params.price_date) {
-    filtered = filtered.filter(row => {
-      const effectiveDate = row['Effective Date'] || '';
-      return effectiveDate === params.price_date;
-    });
-  }
-
-  // Pagination
-  const limit = params.limit || 100;
-  const offset = params.offset || 0;
-  const paginated = filtered.slice(offset, offset + limit);
-
-  // Parse and format
-  const parsed = parseNADACData(paginated);
-
-  return formatResponse(parsed, {
-    dataset: dataset.name,
-    total_count: filtered.length,
-    returned_count: paginated.length,
-    effective_date: params.price_date || 'latest',
+  const { results, count } = await queryDKAN(
+    pricingYears[year],
+    { ...params, sort: 'as_of_date' },
+    conditions,
+  );
+  const rows = results.map((r) => ({
+    ...r,
+    description: r.ndc_description,
+    nadac_per_unit: numberOrNull(r.nadac_per_unit),
+    corresponding_generic_nadac: numberOrNull(
+      r.corresponding_generic_drug_nadac_per_unit,
+    ),
+  }));
+  return formatResponse(rows, {
+    dataset: 'NADAC ' + year,
+    total_count: count,
+    returned_count: rows.length,
     query_type: 'nadac_pricing',
-    cache_status: 'loaded from cache'
   });
 }
 
-/**
- * Compare drug pricing across time or multiple drugs
- */
 async function compareDrugPricing(params) {
-  const dataset = getDataset('nadac');
-  const allData = await getNADACData();
-
-  const ndc_codes = params.ndc_codes || [];
-  const drug_names = params.drug_names || [];
-
-  if (ndc_codes.length === 0 && drug_names.length === 0) {
-    throw new Error('Either ndc_codes or drug_names must be provided');
-  }
-
-  let filtered = allData;
-
-  // Filter by date range
-  if (params.start_date && params.end_date) {
-    filtered = filtered.filter(row => {
-      const effectiveDate = row['Effective Date'] || '';
-      return effectiveDate >= params.start_date && effectiveDate <= params.end_date;
-    });
-  }
-
-  // Filter by NDC codes
-  if (ndc_codes.length > 0) {
-    const normalizedCodes = ndc_codes.map(ndc => ndc.replace(/-/g, ''));
-    filtered = filtered.filter(row => {
-      const rowNdc = (row['NDC'] || '').replace(/-/g, '');
-      return normalizedCodes.includes(rowNdc);
-    });
-  }
-
-  // Filter by drug names
-  if (drug_names.length > 0) {
-    const searchTerms = drug_names.map(name => name.toLowerCase());
-    filtered = filtered.filter(row => {
-      const description = (row['NDC Description'] || '').toLowerCase();
-      return searchTerms.some(term => description.includes(term));
-    });
-  }
-
-  // Sort by date
-  filtered.sort((a, b) => {
-    const dateA = a['Effective Date'] || '';
-    const dateB = b['Effective Date'] || '';
-    return dateB.localeCompare(dateA); // Descending
-  });
-
-  // Pagination
-  const limit = params.limit || 100;
-  const offset = params.offset || 0;
-  const paginated = filtered.slice(offset, offset + limit);
-
-  const parsed = parseNADACData(paginated);
-
-  return formatResponse(parsed, {
-    dataset: dataset.name,
-    total_count: filtered.length,
-    returned_count: paginated.length,
-    date_range: {
-      start: params.start_date,
-      end: params.end_date
+  const codes = [
+    ...new Set(
+      (params.ndc_codes || []).map((code) => code.replaceAll('-', '')),
+    ),
+  ];
+  const names = [...new Set(params.drug_names || [])];
+  if (!codes.length && !names.length)
+    throw new Error('Supply ndc_codes or drug_names');
+  if (
+    !params.year &&
+    params.start_date &&
+    params.end_date &&
+    params.start_date.slice(0, 4) !== params.end_date.slice(0, 4)
+  )
+    throw new Error('Select one publication year per comparison');
+  const data = [];
+  for (const ndc of codes) data.push(await getNADACPricing({ ...params, ndc }));
+  for (const drug_name of names)
+    data.push(await getNADACPricing({ ...params, drug_name }));
+  return formatResponse(
+    data.flatMap((page) => page.data),
+    {
+      query_type: 'drug_pricing_comparison',
+      pagination: 'per search term',
+      searches: data.map((page) => page.meta),
+      total_count: data.reduce((n, page) => n + page.meta.total_count, 0),
     },
-    query_type: 'drug_pricing_comparison'
-  });
+  );
 }
 
-/**
- * Get enrollment trends over time
- */
+const enrollmentFields = {
+  total: 'total_medicaid_and_chip_enrollment',
+  medicaid: 'total_medicaid_enrollment',
+  chip: 'total_chip_enrollment',
+  adult: 'total_adult_medicaid_enrollment',
+  child: 'medicaid_and_chip_child_enrollment',
+};
 async function getEnrollmentTrends(params) {
-  const dataset = getDataset('enrollment');
-  const allData = await getEnrollmentData();
-
-  let filtered = allData;
-
-  // Filter by state
-  if (params.state) {
-    const stateUpper = params.state.toUpperCase();
-    filtered = filtered.filter(row => {
-      const state = (row['State Abbreviation'] || '').toUpperCase();
-      return state === stateUpper;
+  const conditions = [];
+  if (params.state)
+    conditions.push({
+      property: 'state_abbreviation',
+      value: params.state.toUpperCase(),
     });
+  for (const [key, operator] of [
+    ['month', '='],
+    ['start_date', '>='],
+    ['end_date', '<='],
+  ]) {
+    if (params[key])
+      conditions.push({
+        property: 'reporting_period',
+        operator,
+        value: params[key].replaceAll('-', '').slice(0, 6),
+      });
   }
-
-  // Filter by date range (using Reporting Period YYYYMM format)
-  if (params.start_date && params.end_date) {
-    // Convert YYYY-MM-DD to YYYYMM for comparison
-    const startPeriod = params.start_date.replace(/-/g, '').substring(0, 6);
-    const endPeriod = params.end_date.replace(/-/g, '').substring(0, 6);
-
-    filtered = filtered.filter(row => {
-      const reportPeriod = row['Reporting Period'] || '';
-      return reportPeriod >= startPeriod && reportPeriod <= endPeriod;
-    });
-  }
-
-  // Filter by enrollment type
-  if (params.enrollment_type) {
-    // This depends on the actual column names in the enrollment CSV
-    // Will need to map enrollment_type to actual columns
-  }
-
-  // Sort by date (Reporting Period YYYYMM format)
-  filtered.sort((a, b) => {
-    const periodA = a['Reporting Period'] || '';
-    const periodB = b['Reporting Period'] || '';
-    return periodA.localeCompare(periodB); // Ascending for trends
-  });
-
-  // Pagination
-  const limit = params.limit || 100;
-  const offset = params.offset || 0;
-  const paginated = filtered.slice(offset, offset + limit);
-
-  const parsed = parseEnrollmentData(paginated);
-
-  return formatResponse(parsed, {
-    dataset: dataset.name,
-    total_count: filtered.length,
-    returned_count: paginated.length,
-    state: params.state || 'all',
-    date_range: {
-      start: params.start_date,
-      end: params.end_date
+  const { results, count } = await queryDKAN(
+    getDataset('enrollment').id,
+    {
+      ...params,
+      sort: ['reporting_period', 'final_report', 'preliminary_or_updated'],
     },
-    query_type: 'enrollment_trends'
+    conditions,
+  );
+  const type = params.enrollment_type || 'total';
+  const rows = results.map((r) => ({
+    state: r.state_abbreviation,
+    state_name: r.state_name,
+    reporting_period: r.reporting_period,
+    final_report: r.final_report,
+    preliminary_or_updated: r.preliminary_or_updated,
+    state_expanded_medicaid: r.state_expanded_medicaid,
+    total_medicaid_chip_enrollment: numberOrNull(r[enrollmentFields.total]),
+    total_medicaid_enrollment: numberOrNull(r[enrollmentFields.medicaid]),
+    total_chip_enrollment: numberOrNull(r[enrollmentFields.chip]),
+    total_adult_enrollment: numberOrNull(r[enrollmentFields.adult]),
+    medicaid_chip_child_enrollment: numberOrNull(r[enrollmentFields.child]),
+    enrollment: numberOrNull(r[enrollmentFields[type]]),
+  }));
+  return formatResponse(rows, {
+    total_count: count,
+    returned_count: rows.length,
+    enrollment_type: type,
+    query_type: 'enrollment_trends',
   });
 }
 
-/**
- * Compare state enrollment data
- */
 async function compareStateEnrollment(params) {
-  const dataset = getDataset('enrollment');
-  const allData = await getEnrollmentData();
-
-  const states = params.states || [];
-  if (states.length === 0) {
-    throw new Error('states parameter is required');
-  }
-
-  let filtered = allData;
-
-  // Filter by states
-  const statesUpper = states.map(s => s.toUpperCase());
-  filtered = filtered.filter(row => {
-    const state = (row['State Abbreviation'] || '').toUpperCase();
-    return statesUpper.includes(state);
-  });
-
-  // Filter by month (if specified, convert YYYY-MM to YYYYMM)
-  if (params.month) {
-    const monthPeriod = params.month.replace(/-/g, ''); // Convert "2024-09" to "202409"
-    filtered = filtered.filter(row => {
-      const reportPeriod = row['Reporting Period'] || '';
-      return reportPeriod === monthPeriod;
+  if (!params.states?.length) throw new Error('Supply states');
+  const states = [...new Set(params.states.map((s) => s.toUpperCase()))];
+  const rows = [];
+  for (const state of states) {
+    const page = await getEnrollmentTrends({
+      ...params,
+      state,
+      limit: 1,
+      offset: 0,
     });
+    rows.push(...page.data);
   }
-
-  // Group by state
-  const grouped = groupByState(filtered);
-
-  return formatResponse(grouped, {
-    dataset: dataset.name,
-    states: states,
-    month: params.month || 'latest',
-    query_type: 'state_enrollment_comparison'
+  return formatResponse(groupByState(rows), {
+    total_count: rows.length,
+    states,
+    month: params.month || 'latest per state',
+    missing_states: states.filter((s) => !rows.some((r) => r.state === s)),
+    query_type: 'state_enrollment_comparison',
   });
 }
-
-/**
- * Get drug rebate information via DKAN API
- * Queries the Medicaid Drug Rebate Program dataset
- */
 async function getDrugRebateInfo(params) {
-  const dataset = getDataset('drug_pricing', 'rebate');
-
-  // Use DKAN API for large dataset
-  const result = await queryDrugRebate({
-    ndc: params.ndc_code,
-    drug_name: params.drug_name,
-    labeler_name: params.labeler_name,
-    limit: params.limit || 100,
-    offset: params.offset || 0
-  });
-
-  return formatResponse(result.data, {
-    dataset: dataset.name,
-    total_count: result.meta.total_count,
-    returned_count: result.meta.returned_count,
-    query_type: 'drug_rebate',
-    source: 'DKAN API'
-  });
+  return queryDrugRebate(params);
 }
 
 /**
  * List available datasets
  */
-async function listAvailableDatasets(params) {
+async function listAvailableDatasets() {
   const { listDatasets } = require('./datasets');
   const datasets = listDatasets();
 
-  const available = datasets.map(ds => ({
+  const available = datasets.map((ds) => ({
     name: ds.name,
     category: ds.category,
     update_frequency: ds.update_frequency,
     description: ds.description,
     estimated_size: ds.estimatedSize,
     estimated_records: ds.estimatedRecords,
-    available: !!ds.downloadUrl,
-    cache_time_hours: ds.cacheTime / (60 * 60 * 1000)
+    available: ds.accessMethod === 'dkan' || !!ds.downloadUrl,
+    cache_time_hours: ds.cacheTime / (60 * 60 * 1000),
   }));
 
   return formatResponse(available, {
     total_datasets: datasets.length,
-    available_datasets: available.filter(ds => ds.available).length,
-    query_type: 'list_datasets'
+    available_datasets: available.filter((ds) => ds.available).length,
+    query_type: 'list_datasets',
   });
 }
 
@@ -342,7 +227,6 @@ async function searchDatasets(params) {
   }
 
   // Map dataset_id to known datasets
-  const { getDataset } = require('./datasets');
 
   if (datasetId === 'nadac' || datasetId === 'drug_pricing') {
     return getNADACPricing(params);
@@ -372,19 +256,23 @@ async function getStateFormularyData(state) {
 
   const cacheKey = `${state}_FORMULARY`;
 
-  return cache.get(cacheKey, async () => {
-    if (dataset.accessMethod === 'excel') {
-      return downloadAndParseExcel(dataset.downloadUrl);
-    } else if (dataset.accessMethod === 'text') {
-      return downloadAndParseText(dataset.downloadUrl);
-    } else if (dataset.accessMethod === 'csv') {
-      return downloadAndParseCSV(dataset.downloadUrl);
-    } else if (dataset.accessMethod === 'json') {
-      return downloadAndParseJSON(dataset.downloadUrl);
-    } else {
-      throw new Error(`Unsupported access method: ${dataset.accessMethod}`);
-    }
-  }, dataset.cacheTime);
+  return cache.get(
+    cacheKey,
+    async () => {
+      if (dataset.accessMethod === 'excel') {
+        return downloadAndParseExcel(dataset.downloadUrl);
+      } else if (dataset.accessMethod === 'text') {
+        return downloadAndParseText(dataset.downloadUrl);
+      } else if (dataset.accessMethod === 'csv') {
+        return downloadAndParseCSV(dataset.downloadUrl);
+      } else if (dataset.accessMethod === 'json') {
+        return downloadAndParseJSON(dataset.downloadUrl);
+      } else {
+        throw new Error(`Unsupported access method: ${dataset.accessMethod}`);
+      }
+    },
+    dataset.cacheTime,
+  );
 }
 
 /**
@@ -399,7 +287,7 @@ function searchNewYorkFormulary(data, params) {
   // Filter by NDC
   if (params.ndc) {
     const normalizedNDC = params.ndc.replace(/-/g, '');
-    filtered = filtered.filter(row => {
+    filtered = filtered.filter((row) => {
       const rowNDC = (row.ndc || '').replace(/-/g, '');
       return rowNDC.includes(normalizedNDC);
     });
@@ -408,50 +296,48 @@ function searchNewYorkFormulary(data, params) {
   // Filter by generic name
   if (params.generic_name) {
     const searchTerm = params.generic_name.toLowerCase();
-    filtered = filtered.filter(row =>
-      (row.generic_name || '').toLowerCase().includes(searchTerm)
+    filtered = filtered.filter((row) =>
+      (row.generic_name || '').toLowerCase().includes(searchTerm),
     );
   }
 
   // Filter by label/brand name
   if (params.label_name) {
     const searchTerm = params.label_name.toLowerCase();
-    filtered = filtered.filter(row =>
-      (row.label_name || '').toLowerCase().includes(searchTerm)
+    filtered = filtered.filter((row) =>
+      (row.label_name || '').toLowerCase().includes(searchTerm),
     );
   }
 
   // Filter by prior authorization requirement
   if (params.requires_pa !== undefined) {
-    filtered = filtered.filter(row =>
-      row.prior_authorization === params.requires_pa
+    filtered = filtered.filter(
+      (row) => row.prior_authorization === params.requires_pa,
     );
   }
 
   // Filter by preferred drug status
   if (params.preferred !== undefined) {
-    filtered = filtered.filter(row =>
-      row.preferred_drug === params.preferred
+    filtered = filtered.filter(
+      (row) => row.preferred_drug === params.preferred,
     );
   }
 
   // Filter by brand vs generic
   if (params.is_brand !== undefined) {
-    filtered = filtered.filter(row =>
-      row.is_brand === params.is_brand
-    );
+    filtered = filtered.filter((row) => row.is_brand === params.is_brand);
   }
 
   // Filter by MRA cost range
   if (params.max_price !== undefined) {
-    filtered = filtered.filter(row =>
-      row.mra_cost !== null && row.mra_cost <= params.max_price
+    filtered = filtered.filter(
+      (row) => row.mra_cost !== null && row.mra_cost <= params.max_price,
     );
   }
 
   if (params.min_price !== undefined) {
-    filtered = filtered.filter(row =>
-      row.mra_cost !== null && row.mra_cost >= params.min_price
+    filtered = filtered.filter(
+      (row) => row.mra_cost !== null && row.mra_cost >= params.min_price,
     );
   }
 
@@ -487,85 +373,19 @@ async function searchStateFormulary(params = {}) {
   if (stateUpper === 'CA') {
     results = searchFormulary(data, {
       ndc: params.ndc,
-      generic_name: params.generic_name,
+      generic_name: params.generic_name ?? params.drug_name,
       label_name: params.label_name,
       requires_pa: params.requires_pa,
       extended_duration: params.extended_duration,
       tier: params.tier,
-      limit: params.limit || 100
+      limit: params.limit || 100,
     });
 
-    // AUTO-JOIN NADAC PRICING FOR CALIFORNIA
-    // California doesn't publish pricing in formulary, so we enrich with NADAC data
-    if (results.length > 0) {
-      try {
-        // Get NADAC data for all NDCs in results
-        const nadacData = await getNADACData();
-
-        // Create NADAC lookup map (use most recent record for each NDC)
-        const nadacMap = new Map();
-        nadacData.forEach(record => {
-          const ndc = (record['NDC'] || '').replace(/-/g, '');
-          const existing = nadacMap.get(ndc);
-          const effectiveDate = record['Effective Date'] || '';
-
-          if (!existing || effectiveDate > existing.effective_date) {
-            nadacMap.set(ndc, {
-              nadac_per_unit: parseFloat(record['NADAC Per Unit']) || null,
-              pricing_unit: record['Pricing Unit'] || null,
-              effective_date: effectiveDate,
-              package_size: record['Package Size'] || null,
-              description: record['NDC Description'] || null
-            });
-          }
-        });
-
-        // Enrich California results with NADAC pricing
-        const caDispensingFee = 10.05; // High volume pharmacy
-        results = results.map(product => {
-          const ndc = (product.ndc || '').replace(/-/g, '');
-          const nadac = nadacMap.get(ndc);
-
-          if (nadac && nadac.nadac_per_unit) {
-            // Try to determine package size from description
-            const description = product.label_name || nadac.description || '';
-            let packageSize = 1.0; // Default
-
-            // Parse package size from description (e.g., "1.5 ML", "3 ML")
-            const mlMatch = description.match(/([\d.]+)\s*ML/i);
-            if (mlMatch) {
-              packageSize = parseFloat(mlMatch[1]);
-            }
-
-            // Calculate California Medicaid reimbursement
-            const estimatedReimbursement = (nadac.nadac_per_unit * packageSize) + caDispensingFee;
-
-            return {
-              ...product,
-              // NADAC pricing fields
-              nadac_per_unit: nadac.nadac_per_unit,
-              nadac_pricing_unit: nadac.pricing_unit,
-              nadac_effective_date: nadac.effective_date,
-              nadac_package_size: packageSize,
-              // California Medicaid calculated pricing
-              ca_estimated_reimbursement: parseFloat(estimatedReimbursement.toFixed(2)),
-              ca_dispensing_fee: caDispensingFee,
-              pricing_notes: 'CA reimbursement = (NADAC per unit × package size) + dispensing fee'
-            };
-          }
-
-          return product; // No NADAC data available for this NDC
-        });
-      } catch (error) {
-        console.warn('[NADAC Integration] Failed to enrich CA formulary with pricing:', error.message);
-        // Continue without pricing data rather than failing the entire request
-      }
-    }
-
+    // Do not infer package size or reimbursement from a product label.
   } else if (stateUpper === 'TX') {
     results = searchTexasFormulary(data, {
       ndc: params.ndc,
-      generic_name: params.generic_name,
+      generic_name: params.generic_name ?? params.drug_name,
       label_name: params.label_name,
       requires_pa: params.requires_pa,
       pdl_pa: params.pdl_pa,
@@ -573,44 +393,44 @@ async function searchStateFormulary(params = {}) {
       program: params.program,
       max_price: params.max_price,
       min_price: params.min_price,
-      limit: params.limit || 100
+      limit: params.limit || 100,
     });
   } else if (stateUpper === 'NY') {
     // New York formulary search
     results = searchNewYorkFormulary(data, {
       ndc: params.ndc,
-      generic_name: params.generic_name,
+      generic_name: params.generic_name ?? params.drug_name,
       label_name: params.label_name,
       requires_pa: params.requires_pa,
       preferred: params.preferred,
       is_brand: params.is_brand,
       max_price: params.max_price,
       min_price: params.min_price,
-      limit: params.limit || 100
+      limit: params.limit || 100,
     });
   } else if (stateUpper === 'OH') {
     // Ohio formulary search
     results = searchOhioFormulary(data, {
       ndc: params.ndc,
-      generic_name: params.generic_name,
+      generic_name: params.generic_name ?? params.drug_name,
       label_name: params.label_name,
       requires_pa: params.requires_pa,
       step_therapy: params.step_therapy,
       has_quantity_limit: params.has_quantity_limit,
       is_brand: params.is_brand,
       otc: params.otc,
-      limit: params.limit || 100
+      limit: params.limit || 100,
     });
   } else if (stateUpper === 'IL') {
     // Illinois formulary search (enriched with CA/NY NDC codes)
     results = searchIllinoisFormulary(data, {
       ndc: params.ndc,
-      generic_name: params.generic_name,
+      generic_name: params.generic_name ?? params.drug_name,
       label_name: params.label_name,
       requires_pa: params.requires_pa,
       match_confidence: params.match_confidence,
       has_ndc: params.has_ndc,
-      limit: params.limit || 100
+      limit: params.limit || 100,
     });
   } else {
     throw new Error(`Search not implemented for state: ${stateUpper}`);
@@ -620,52 +440,56 @@ async function searchStateFormulary(params = {}) {
   let stats = {
     total_records: data.length,
     matching_records: results.length,
-    unique_generic_drugs: new Set(results.map(r => r.generic_name)).size,
-    pa_required_count: results.filter(r => r.prior_authorization).length
+    unique_generic_drugs: new Set(results.map((r) => r.generic_name)).size,
+    pa_required_count: results.filter((r) => r.prior_authorization).length,
   };
 
   // Add CA-specific stats
   if (stateUpper === 'CA') {
-    stats.extended_duration_count = results.filter(r => r.extended_duration_drug).length;
-    stats.brand_count = results.filter(r => r.cost_ceiling_tier === 'Brand').length;
-    stats.generic_count = results.filter(r => r.cost_ceiling_tier === 'Generic').length;
-    stats.with_pricing_count = results.filter(r => r.nadac_per_unit !== undefined).length;
-
-    // Calculate average pricing for products with NADAC data
-    const productsWithPricing = results.filter(r => r.ca_estimated_reimbursement !== undefined);
-    if (productsWithPricing.length > 0) {
-      stats.avg_ca_reimbursement = (
-        productsWithPricing.reduce((sum, r) => sum + r.ca_estimated_reimbursement, 0) /
-        productsWithPricing.length
-      ).toFixed(2);
-      stats.avg_nadac_per_unit = (
-        productsWithPricing.reduce((sum, r) => sum + r.nadac_per_unit, 0) /
-        productsWithPricing.length
-      ).toFixed(2);
-    }
+    stats.extended_duration_count = results.filter(
+      (r) => r.extended_duration_drug,
+    ).length;
+    stats.brand_count = results.filter(
+      (r) => r.cost_ceiling_tier === 'Brand',
+    ).length;
+    stats.generic_count = results.filter(
+      (r) => r.cost_ceiling_tier === 'Generic',
+    ).length;
   }
-
   // Add TX-specific stats
   if (stateUpper === 'TX') {
-    stats.medicaid_active_count = results.filter(r => r.medicaid_active).length;
-    stats.chip_active_count = results.filter(r => r.chip_active).length;
-    stats.pdl_pa_required_count = results.filter(r => r.pdl_pa_required).length;
-    stats.clinical_pa_required_count = results.filter(r => r.clinical_pa_required).length;
-    stats.avg_retail_price = results.filter(r => r.retail_price !== null).length > 0
-      ? (results.filter(r => r.retail_price !== null).reduce((sum, r) => sum + r.retail_price, 0) /
-         results.filter(r => r.retail_price !== null).length).toFixed(2)
-      : null;
+    stats.medicaid_active_count = results.filter(
+      (r) => r.medicaid_active,
+    ).length;
+    stats.chip_active_count = results.filter((r) => r.chip_active).length;
+    stats.pdl_pa_required_count = results.filter(
+      (r) => r.pdl_pa_required,
+    ).length;
+    stats.clinical_pa_required_count = results.filter(
+      (r) => r.clinical_pa_required,
+    ).length;
+    stats.avg_retail_price =
+      results.filter((r) => r.retail_price !== null).length > 0
+        ? (
+            results
+              .filter((r) => r.retail_price !== null)
+              .reduce((sum, r) => sum + r.retail_price, 0) /
+            results.filter((r) => r.retail_price !== null).length
+          ).toFixed(2)
+        : null;
   }
 
   // Add NY-specific stats
   if (stateUpper === 'NY') {
-    stats.brand_count = results.filter(r => r.is_brand).length;
-    stats.generic_count = results.filter(r => r.is_generic).length;
-    stats.preferred_count = results.filter(r => r.preferred_drug).length;
-    stats.with_pricing_count = results.filter(r => r.mra_cost !== null).length;
+    stats.brand_count = results.filter((r) => r.is_brand).length;
+    stats.generic_count = results.filter((r) => r.is_generic).length;
+    stats.preferred_count = results.filter((r) => r.preferred_drug).length;
+    stats.with_pricing_count = results.filter(
+      (r) => r.mra_cost !== null,
+    ).length;
 
     // Calculate average MRA pricing
-    const productsWithPricing = results.filter(r => r.mra_cost !== null);
+    const productsWithPricing = results.filter((r) => r.mra_cost !== null);
     if (productsWithPricing.length > 0) {
       stats.avg_mra_cost = (
         productsWithPricing.reduce((sum, r) => sum + r.mra_cost, 0) /
@@ -676,32 +500,52 @@ async function searchStateFormulary(params = {}) {
 
   // Add OH-specific stats
   if (stateUpper === 'OH') {
-    stats.brand_count = results.filter(r => r.is_brand).length;
-    stats.generic_count = results.filter(r => r.is_generic).length;
-    stats.step_therapy_count = results.filter(r => r.step_therapy !== null).length;
-    stats.quantity_limit_count = results.filter(r => r.quantity_limit !== null).length;
-    stats.otc_count = results.filter(r => r.is_otc).length;
+    stats.brand_count = results.filter((r) => r.is_brand).length;
+    stats.generic_count = results.filter((r) => r.is_generic).length;
+    stats.step_therapy_count = results.filter(
+      (r) => r.step_therapy !== null,
+    ).length;
+    stats.quantity_limit_count = results.filter(
+      (r) => r.quantity_limit !== null,
+    ).length;
+    stats.otc_count = results.filter((r) => r.is_otc).length;
   }
 
   // Add IL-specific stats (cross-state enrichment metrics)
   if (stateUpper === 'IL') {
-    stats.with_ndc_count = results.filter(r => r.ndc !== null).length;
-    stats.without_ndc_count = results.filter(r => r.ndc === null).length;
-    stats.enrichment_rate = ((stats.with_ndc_count / results.length) * 100).toFixed(1) + '%';
-    stats.ca_source_count = results.filter(r => r.ndc_source === 'CA').length;
-    stats.ny_source_count = results.filter(r => r.ndc_source === 'NY').length;
-    stats.oh_source_count = results.filter(r => r.ndc_source === 'OH').length;
-    stats.high_confidence_count = results.filter(r => r.match_confidence === 'high').length;
-    stats.medium_confidence_count = results.filter(r => r.match_confidence === 'medium').length;
+    stats.with_ndc_count = results.filter((r) => r.ndc !== null).length;
+    stats.without_ndc_count = results.filter((r) => r.ndc === null).length;
+    stats.enrichment_rate =
+      ((stats.with_ndc_count / results.length) * 100).toFixed(1) + '%';
+    stats.ca_source_count = results.filter((r) => r.ndc_source === 'CA').length;
+    stats.ny_source_count = results.filter((r) => r.ndc_source === 'NY').length;
+    stats.oh_source_count = results.filter((r) => r.ndc_source === 'OH').length;
+    stats.high_confidence_count = results.filter(
+      (r) => r.match_confidence === 'high',
+    ).length;
+    stats.medium_confidence_count = results.filter(
+      (r) => r.match_confidence === 'medium',
+    ).length;
   }
 
   return {
     state: stateUpper,
-    state_name: stateUpper === 'CA' ? 'California' : stateUpper === 'TX' ? 'Texas' : stateUpper === 'NY' ? 'New York' : stateUpper === 'OH' ? 'Ohio' : stateUpper === 'IL' ? 'Illinois' : stateUpper,
+    state_name:
+      stateUpper === 'CA'
+        ? 'California'
+        : stateUpper === 'TX'
+          ? 'Texas'
+          : stateUpper === 'NY'
+            ? 'New York'
+            : stateUpper === 'OH'
+              ? 'Ohio'
+              : stateUpper === 'IL'
+                ? 'Illinois'
+                : stateUpper,
     dataset: dataset.name,
     query_params: params,
     statistics: stats,
-    results: results
+    results: results,
   };
 }
 
@@ -720,7 +564,7 @@ module.exports = {
   compareStateEnrollment,
   getDrugRebateInfo,
   searchStateFormulary,
-  searchCaliforniaFormulary,  // Backward compatibility
+  searchCaliforniaFormulary, // Backward compatibility
   listAvailableDatasets,
-  searchDatasets
+  searchDatasets,
 };

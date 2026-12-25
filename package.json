@@ -1,7 +1,7 @@
 {
   "name": "@openpharma-org/medicaid-mcp-server",
   "version": "0.1.0",
-  "description": "MCP server for Medicaid public data access via data.medicaid.gov Socrata SODA API. Provides enrollment trends, drug pricing (NADAC), quality measures, and program performance indicators from CMS Medicaid open data.",
+  "description": "MCP access to Medicaid DKAN enrollment, pricing and utilisation data and published state formularies.",
   "main": "build/index.js",
   "bin": {
     "medicaid-mcp-server": "build/index.js"
@@ -12,7 +12,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "npm run build && node --test test/*.test.js",
     "start": "node build/index.js",
     "dev": "node src/index.js",
     "build": "rm -rf build && mkdir -p build && cp src/*.js build/",
@@ -42,15 +42,18 @@
   "type": "commonjs",
   "repository": {
     "type": "git",
-    "url": "https://github.com/openpharma-org/medicaid-mcp-server"
+    "url": "git+https://github.com/DanielTillett/medicaid-mcp-server.git"
   },
-  "homepage": "https://github.com/openpharma-org/medicaid-mcp-server",
+  "homepage": "https://github.com/DanielTillett/medicaid-mcp-server#readme",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.15.0",
-    "axios": "^1.10.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "axios": "^1.23.0",
     "exceljs": "^4.4.0"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=26.0.0"
+  },
+  "bugs": {
+    "url": "https://github.com/DanielTillett/medicaid-mcp-server/issues"
   }
 }

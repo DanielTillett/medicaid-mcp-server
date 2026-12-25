@@ -24,12 +24,14 @@ class CacheManager {
   async get(key, fetchFn, ttl = 3600000) {
     // Check if cached and not expired
     if (this.memory[key] && Date.now() < this.ttls[key]) {
-      console.log(`[Cache HIT] ${key} (${this.metadata[key].records} records)`);
+      console.error(
+        `[Cache HIT] ${key} (${this.metadata[key].records} records)`,
+      );
       return this.memory[key];
     }
 
     // Cache miss or expired - fetch new data
-    console.log(`[Cache MISS] ${key} - fetching...`);
+    console.error(`[Cache MISS] ${key} - fetching...`);
     const startTime = Date.now();
 
     const data = await fetchFn();
@@ -40,10 +42,12 @@ class CacheManager {
     this.metadata[key] = {
       records: Array.isArray(data) ? data.length : 0,
       fetchedAt: new Date().toISOString(),
-      fetchDuration: elapsed
+      fetchDuration: elapsed,
     };
 
-    console.log(`[Cache SET] ${key} (${this.metadata[key].records} records, ${elapsed}ms)`);
+    console.error(
+      `[Cache SET] ${key} (${this.metadata[key].records} records, ${elapsed}ms)`,
+    );
 
     return data;
   }
@@ -57,7 +61,7 @@ class CacheManager {
       delete this.memory[key];
       delete this.ttls[key];
       delete this.metadata[key];
-      console.log(`[Cache INVALIDATE] ${key}`);
+      console.error(`[Cache INVALIDATE] ${key}`);
     }
   }
 
@@ -68,7 +72,7 @@ class CacheManager {
     this.memory = {};
     this.ttls = {};
     this.metadata = {};
-    console.log('[Cache CLEAR] All entries cleared');
+    console.error('[Cache CLEAR] All entries cleared');
   }
 
   /**
@@ -79,14 +83,17 @@ class CacheManager {
     const entries = Object.keys(this.memory);
     return {
       entries: entries.length,
-      totalRecords: entries.reduce((sum, key) => sum + (this.metadata[key]?.records || 0), 0),
-      details: entries.map(key => ({
+      totalRecords: entries.reduce(
+        (sum, key) => sum + (this.metadata[key]?.records || 0),
+        0,
+      ),
+      details: entries.map((key) => ({
         key,
         records: this.metadata[key]?.records,
         fetchedAt: this.metadata[key]?.fetchedAt,
         expiresAt: new Date(this.ttls[key]).toISOString(),
-        isExpired: Date.now() >= this.ttls[key]
-      }))
+        isExpired: Date.now() >= this.ttls[key],
+      })),
     };
   }
 
@@ -103,17 +110,25 @@ class CacheManager {
         maxContentLength: 500 * 1024 * 1024, // 500MB max (Phase 3 datasets are huge)
         onDownloadProgress: (progressEvent) => {
           if (progressEvent.total) {
-            const percent = Math.round((progressEvent.loaded * 100) / progressEvent.total);
+            const percent = Math.round(
+              (progressEvent.loaded * 100) / progressEvent.total,
+            );
             const mb = (progressEvent.loaded / 1024 / 1024).toFixed(2);
-            if (percent % 10 === 0) { // Log every 10%
-              console.log(`[Download] ${datasetName}: ${percent}% (${mb} MB)`);
+            if (percent % 10 === 0) {
+              // Log every 10%
+              console.error(
+                `[Download] ${datasetName}: ${percent}% (${mb} MB)`,
+              );
             }
           }
-        }
+        },
       });
 
-      const sizeInMB = (Buffer.byteLength(response.data) / (1024 * 1024)).toFixed(2);
-      console.log(`[Download COMPLETE] ${datasetName}: ${sizeInMB} MB`);
+      const sizeInMB = (
+        Buffer.byteLength(response.data) /
+        (1024 * 1024)
+      ).toFixed(2);
+      console.error(`[Download COMPLETE] ${datasetName}: ${sizeInMB} MB`);
 
       return response.data;
     } catch (error) {
@@ -128,13 +143,13 @@ class CacheManager {
    * @returns {Array<Object>} Parsed records
    */
   parseCSV(csvData) {
-    const lines = csvData.split('\n').filter(line => line.trim());
+    const lines = csvData.split('\n').filter((line) => line.trim());
     if (lines.length === 0) {
       return [];
     }
 
     // Parse header
-    const header = lines[0].split(',').map(h => h.trim().replace(/"/g, ''));
+    const header = lines[0].split(',').map((h) => h.trim().replace(/"/g, ''));
 
     // Parse data rows
     const records = [];
@@ -194,7 +209,7 @@ class CacheManager {
   async downloadAndParseCSV(url, datasetName) {
     const csvData = await this.downloadCSV(url, datasetName);
     const records = this.parseCSV(csvData);
-    console.log(`[Parse COMPLETE] ${datasetName}: ${records.length} records`);
+    console.error(`[Parse COMPLETE] ${datasetName}: ${records.length} records`);
     return records;
   }
 }
@@ -204,5 +219,5 @@ const cacheManager = new CacheManager();
 
 module.exports = {
   CacheManager,
-  cache: cacheManager
+  cache: cacheManager,
 };

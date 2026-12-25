@@ -6,6 +6,7 @@
  */
 
 const axios = require('axios');
+const { numberOrNull } = require('./dkan-api');
 
 /**
  * Download and parse New York Medicaid formulary CSV
@@ -13,18 +14,18 @@ const axios = require('axios');
  * @returns {Promise<Array>} Normalized formulary data
  */
 async function downloadAndParseCSV(url) {
-  console.log('[CSV Parser] Downloading NY Medicaid formulary...');
+  console.error('[CSV Parser] Downloading NY Medicaid formulary...');
 
   const response = await axios.get(url, {
     responseType: 'text',
-    timeout: 60000,  // 60 seconds
-    maxContentLength: 10 * 1024 * 1024  // 10 MB max
+    timeout: 60000, // 60 seconds
+    maxContentLength: 10 * 1024 * 1024, // 10 MB max
   });
 
-  console.log('[CSV Parser] Download complete, parsing CSV...');
+  console.error('[CSV Parser] Download complete, parsing CSV...');
 
   // Split into lines
-  const lines = response.data.split('\n').filter(line => line.trim());
+  const lines = response.data.split('\n').filter((line) => line.trim());
 
   if (lines.length < 2) {
     throw new Error('CSV file appears to be empty or malformed');
@@ -34,25 +35,25 @@ async function downloadAndParseCSV(url) {
   const headerLine = lines[0];
   const headers = parseCSVLine(headerLine);
 
-  console.log(`[CSV Parser] Found ${headers.length} columns`);
+  console.error(`[CSV Parser] Found ${headers.length} columns`);
 
   // Column indices (based on NY Medicaid CSV structure)
-  const COL_TYPE = 0;           // TYPE (BND, GEN)
-  const COL_NDC = 1;            // NDC
-  const COL_MRA_COST = 2;       // MRA COST
-  const COL_ALT_COST = 3;       // ALTERNATE COST
-  const COL_DESCRIPTION = 4;    // DESCRIPTION
-  const COL_PA = 5;             // PA (Prior Authorization code)
-  const COL_LABELER = 6;        // LABELER (manufacturer)
-  const COL_BASIS_MRA = 7;      // BASIS OF MRA (ML, EA)
-  const COL_OTC = 8;            // OTC IND
-  const COL_GENERIC = 9;        // GENERIC NAME
-  const COL_RX_TYPE = 10;       // RX TYPE
-  const COL_EFFECTIVE = 11;     // EFFECTIVE DATE
-  const COL_MAX_QTY = 12;       // MAXIMUM QUANTITIES
-  const COL_PREFERRED = 13;     // PREFERRED DRUG CODE
-  const COL_AGE_RANGE = 14;     // AGE RANGE
-  const COL_REFILLS = 15;       // REFILLS ALLOWED
+  const COL_TYPE = 0; // TYPE (BND, GEN)
+  const COL_NDC = 1; // NDC
+  const COL_MRA_COST = 2; // MRA COST
+  const COL_ALT_COST = 3; // ALTERNATE COST
+  const COL_DESCRIPTION = 4; // DESCRIPTION
+  const COL_PA = 5; // PA (Prior Authorization code)
+  const COL_LABELER = 6; // LABELER (manufacturer)
+  const COL_BASIS_MRA = 7; // BASIS OF MRA (ML, EA)
+  const COL_OTC = 8; // OTC IND
+  const COL_GENERIC = 9; // GENERIC NAME
+  const COL_RX_TYPE = 10; // RX TYPE
+  const COL_EFFECTIVE = 11; // EFFECTIVE DATE
+  const COL_MAX_QTY = 12; // MAXIMUM QUANTITIES
+  const COL_PREFERRED = 13; // PREFERRED DRUG CODE
+  const COL_AGE_RANGE = 14; // AGE RANGE
+  const COL_REFILLS = 15; // REFILLS ALLOWED
 
   // Parse data rows
   const dataRows = lines.slice(1);
@@ -63,7 +64,9 @@ async function downloadAndParseCSV(url) {
     const values = parseCSVLine(line);
 
     if (values.length < 16) {
-      console.warn(`[CSV Parser] Skipping malformed row ${i + 2}: insufficient columns`);
+      console.warn(
+        `[CSV Parser] Skipping malformed row ${i + 2}: insufficient columns`,
+      );
       continue;
     }
 
@@ -77,8 +80,8 @@ async function downloadAndParseCSV(url) {
     }
 
     // Parse pricing
-    const mraCost = parseFloat(values[COL_MRA_COST]) || null;
-    const altCost = parseFloat(values[COL_ALT_COST]) || null;
+    const mraCost = numberOrNull(values[COL_MRA_COST]);
+    const altCost = numberOrNull(values[COL_ALT_COST]);
 
     // Parse PA code
     const paCode = (values[COL_PA] || '').trim();
@@ -89,7 +92,7 @@ async function downloadAndParseCSV(url) {
     const isPreferred = preferredCode === 'Y';
 
     // Parse quantity limits
-    const maxQuantity = parseFloat(values[COL_MAX_QTY]) || null;
+    const maxQuantity = numberOrNull(values[COL_MAX_QTY]);
 
     // Parse type (Brand vs Generic)
     const type = (values[COL_TYPE] || '').trim();
@@ -102,21 +105,21 @@ async function downloadAndParseCSV(url) {
       manufacturer: (values[COL_LABELER] || '').trim(),
 
       // Drug type
-      drug_type: type,  // BND (Brand) or GEN (Generic)
+      drug_type: type, // BND (Brand) or GEN (Generic)
       is_brand: type === 'BND',
       is_generic: type === 'GEN',
 
       // Pricing (MRA = Maximum Reimbursable Amount)
       mra_cost: mraCost,
-      mra_per_unit: mraCost,  // Alias for consistency
+      mra_per_unit: mraCost, // Alias for consistency
       alternate_cost: altCost,
-      pricing_unit: (values[COL_BASIS_MRA] || '').trim(),  // ML, EA
+      pricing_unit: (values[COL_BASIS_MRA] || '').trim(), // ML, EA
 
       // Access restrictions
       prior_authorization: requiresPA,
-      pa_code: paCode,  // G, 0, or other codes
+      pa_code: paCode, // G, 0, or other codes
       preferred_drug: isPreferred,
-      preferred_code: preferredCode,  // Y, X, or blank
+      preferred_code: preferredCode, // Y, X, or blank
 
       // Clinical information
       otc_indicator: (values[COL_OTC] || '').trim(),
@@ -125,14 +128,16 @@ async function downloadAndParseCSV(url) {
 
       // Quantity management
       maximum_quantity: maxQuantity,
-      refills_allowed: parseInt(values[COL_REFILLS]) || null,
+      refills_allowed: numberOrNull(values[COL_REFILLS]),
 
       // Administrative
-      effective_date: (values[COL_EFFECTIVE] || '').trim()
+      effective_date: (values[COL_EFFECTIVE] || '').trim(),
     });
   }
 
-  console.log(`[CSV Parser] Parsed ${normalized.length} valid formulary records`);
+  console.error(
+    `[CSV Parser] Parsed ${normalized.length} valid formulary records`,
+  );
 
   return normalized;
 }
@@ -167,5 +172,5 @@ function parseCSVLine(line) {
 }
 
 module.exports = {
-  downloadAndParseCSV
+  downloadAndParseCSV,
 };

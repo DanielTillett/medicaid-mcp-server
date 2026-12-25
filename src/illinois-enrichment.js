@@ -24,7 +24,7 @@ const axios = require('axios');
  * @returns {Array} Illinois PDL drugs (drug names, PA requirements)
  */
 function parseIllinoisPDL(rows) {
-  console.log(`[IL Enrichment] Parsing Illinois PDL...`);
+  console.error(`[IL Enrichment] Parsing Illinois PDL...`);
 
   // IL PDL structure (from inspection):
   // Row 40 (index 39): Headers ["Drug Class", "Drug Name", "Dosage Form", "PDL Status", "", ""]
@@ -39,24 +39,26 @@ function parseIllinoisPDL(rows) {
   // Start from row 41 (index 40) - data rows
   for (let i = 40; i < rows.length; i++) {
     const row = rows[i];
-    if (!row || !Array.isArray(row)) continue;  // Skip empty/invalid rows
+    if (!row || !Array.isArray(row)) continue; // Skip empty/invalid rows
 
     // Extract fields from array (row[0]=Drug Class, row[1]=Drug Name, etc.)
     const drugName = String(row[1] || '').trim();
     const dosageForm = String(row[2] || '').trim();
-    const pdlStatus = String(row[4] || row[5] || row[3] || '').trim();  // Check columns D, E, F
+    const pdlStatus = String(row[4] || row[5] || row[3] || '').trim(); // Check columns D, E, F
 
     if (drugName && drugName.length > 0) {
       drugs.push({
         drug_name: drugName,
         dosage_form: dosageForm,
         pdl_status: pdlStatus,
-        prior_authorization: pdlStatus.toUpperCase().includes('PA') || pdlStatus.toUpperCase().includes('PRIOR')
+        prior_authorization:
+          pdlStatus.toUpperCase().includes('PA') ||
+          pdlStatus.toUpperCase().includes('PRIOR'),
       });
     }
   }
 
-  console.log(`[IL Enrichment] Parsed ${drugs.length} drugs from IL PDL`);
+  console.error(`[IL Enrichment] Parsed ${drugs.length} drugs from IL PDL`);
   return drugs;
 }
 
@@ -68,17 +70,24 @@ function parseIllinoisPDL(rows) {
  * @param {Array} ohFormulary - Ohio formulary
  * @returns {Array} Enriched IL drugs with NDC codes (where available)
  */
-function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFormulary) {
-  console.log(`[IL Enrichment] Starting cross-state NDC matching...`);
-  console.log(`  - IL drugs: ${ilDrugs.length}`);
-  console.log(`  - CA formulary: ${caFormulary.length} drugs`);
-  console.log(`  - NY formulary: ${nyFormulary.length} drugs`);
-  console.log(`  - OH formulary: ${ohFormulary.length} drugs`);
+function enrichIllinoisWithCrossStateNDC(
+  ilDrugs,
+  caFormulary,
+  nyFormulary,
+  ohFormulary,
+) {
+  console.error(`[IL Enrichment] Starting cross-state NDC matching...`);
+  console.error(`  - IL drugs: ${ilDrugs.length}`);
+  console.error(`  - CA formulary: ${caFormulary.length} drugs`);
+  console.error(`  - NY formulary: ${nyFormulary.length} drugs`);
+  console.error(`  - OH formulary: ${ohFormulary.length} drugs`);
 
   // Create lookup maps for CA and NY (by drug name, uppercase)
   const caMap = new Map();
-  caFormulary.forEach(drug => {
-    const name = (drug.label_name || drug.generic_name || '').toUpperCase().trim();
+  caFormulary.forEach((drug) => {
+    const name = (drug.label_name || drug.generic_name || '')
+      .toUpperCase()
+      .trim();
     if (name) {
       if (!caMap.has(name)) {
         caMap.set(name, []);
@@ -88,8 +97,10 @@ function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFo
   });
 
   const nyMap = new Map();
-  nyFormulary.forEach(drug => {
-    const name = (drug.label_name || drug.generic_name || '').toUpperCase().trim();
+  nyFormulary.forEach((drug) => {
+    const name = (drug.label_name || drug.generic_name || '')
+      .toUpperCase()
+      .trim();
     if (name) {
       if (!nyMap.has(name)) {
         nyMap.set(name, []);
@@ -99,7 +110,7 @@ function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFo
   });
 
   const ohMap = new Map();
-  ohFormulary.forEach(drug => {
+  ohFormulary.forEach((drug) => {
     const name = (drug.NDC_LABEL_NAME || '').toUpperCase().trim();
     if (name) {
       if (!ohMap.has(name)) {
@@ -108,18 +119,18 @@ function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFo
       ohMap.get(name).push({
         ndc: drug.NDC,
         label_name: drug.NDC_LABEL_NAME,
-        generic_name: drug.NDC_LABEL_NAME
+        generic_name: drug.NDC_LABEL_NAME,
       });
     }
   });
 
-  console.log(`  - CA unique names: ${caMap.size}`);
-  console.log(`  - NY unique names: ${nyMap.size}`);
-  console.log(`  - OH unique names: ${ohMap.size}`);
+  console.error(`  - CA unique names: ${caMap.size}`);
+  console.error(`  - NY unique names: ${nyMap.size}`);
+  console.error(`  - OH unique names: ${ohMap.size}`);
 
   // Match IL drugs to CA/NY
   let matchCount = 0;
-  const enriched = ilDrugs.map(ilDrug => {
+  const enriched = ilDrugs.map((ilDrug) => {
     const ilName = ilDrug.drug_name.toUpperCase().trim();
 
     // Try exact match in CA
@@ -132,7 +143,7 @@ function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFo
         generic_name: caMatch[0].generic_name,
         label_name: caMatch[0].label_name,
         ndc_source: 'CA',
-        match_confidence: 'high'
+        match_confidence: 'high',
       };
     }
 
@@ -146,7 +157,7 @@ function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFo
         generic_name: nyMatch[0].generic_name,
         label_name: nyMatch[0].label_name,
         ndc_source: 'NY',
-        match_confidence: 'high'
+        match_confidence: 'high',
       };
     }
 
@@ -160,7 +171,7 @@ function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFo
         generic_name: ohMatch[0].generic_name,
         label_name: ohMatch[0].label_name,
         ndc_source: 'OH',
-        match_confidence: 'high'
+        match_confidence: 'high',
       };
     }
 
@@ -168,7 +179,10 @@ function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFo
     const firstWords = ilName.split(' ').slice(0, 3).join(' ');
     if (firstWords.length > 0) {
       for (const [caName, caDrugs] of caMap.entries()) {
-        if (caName.startsWith(firstWords) || firstWords.startsWith(caName.split(' ').slice(0, 3).join(' '))) {
+        if (
+          caName.startsWith(firstWords) ||
+          firstWords.startsWith(caName.split(' ').slice(0, 3).join(' '))
+        ) {
           matchCount++;
           return {
             ...ilDrug,
@@ -176,13 +190,16 @@ function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFo
             generic_name: caDrugs[0].generic_name,
             label_name: caDrugs[0].label_name,
             ndc_source: 'CA',
-            match_confidence: 'medium'
+            match_confidence: 'medium',
           };
         }
       }
 
       for (const [nyName, nyDrugs] of nyMap.entries()) {
-        if (nyName.startsWith(firstWords) || firstWords.startsWith(nyName.split(' ').slice(0, 3).join(' '))) {
+        if (
+          nyName.startsWith(firstWords) ||
+          firstWords.startsWith(nyName.split(' ').slice(0, 3).join(' '))
+        ) {
           matchCount++;
           return {
             ...ilDrug,
@@ -190,13 +207,16 @@ function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFo
             generic_name: nyDrugs[0].generic_name,
             label_name: nyDrugs[0].label_name,
             ndc_source: 'NY',
-            match_confidence: 'medium'
+            match_confidence: 'medium',
           };
         }
       }
 
       for (const [ohName, ohDrugs] of ohMap.entries()) {
-        if (ohName.startsWith(firstWords) || firstWords.startsWith(ohName.split(' ').slice(0, 3).join(' '))) {
+        if (
+          ohName.startsWith(firstWords) ||
+          firstWords.startsWith(ohName.split(' ').slice(0, 3).join(' '))
+        ) {
           matchCount++;
           return {
             ...ilDrug,
@@ -204,7 +224,7 @@ function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFo
             generic_name: ohDrugs[0].generic_name,
             label_name: ohDrugs[0].label_name,
             ndc_source: 'OH',
-            match_confidence: 'medium'
+            match_confidence: 'medium',
           };
         }
       }
@@ -217,14 +237,16 @@ function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFo
       generic_name: null,
       label_name: ilDrug.drug_name,
       ndc_source: null,
-      match_confidence: 'none'
+      match_confidence: 'none',
     };
   });
 
-  const matchRate = (matchCount / ilDrugs.length * 100).toFixed(1);
-  console.log(`[IL Enrichment] Cross-state matching complete:`);
-  console.log(`  - Matched: ${matchCount} / ${ilDrugs.length} (${matchRate}%)`);
-  console.log(`  - No match: ${ilDrugs.length - matchCount} drugs`);
+  const matchRate = ((matchCount / ilDrugs.length) * 100).toFixed(1);
+  console.error(`[IL Enrichment] Cross-state matching complete:`);
+  console.error(
+    `  - Matched: ${matchCount} / ${ilDrugs.length} (${matchRate}%)`,
+  );
+  console.error(`  - No match: ${ilDrugs.length - matchCount} drugs`);
 
   return enriched;
 }
@@ -235,15 +257,15 @@ function enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFo
  * @returns {Promise<Array>} Raw Illinois PDL rows
  */
 async function downloadIllinoisPDL(url) {
-  console.log(`[IL Enrichment] Downloading Illinois PDL from ${url}...`);
+  console.error(`[IL Enrichment] Downloading Illinois PDL from ${url}...`);
 
   const response = await axios.get(url, {
     responseType: 'arraybuffer',
-    timeout: 60000,  // 60 seconds
-    maxContentLength: 10 * 1024 * 1024  // 10 MB max
+    timeout: 60000, // 60 seconds
+    maxContentLength: 10 * 1024 * 1024, // 10 MB max
   });
 
-  console.log(`[IL Enrichment] Downloaded ${response.data.byteLength} bytes`);
+  console.error(`[IL Enrichment] Downloaded ${response.data.byteLength} bytes`);
 
   // Parse Excel workbook with ExcelJS
   const workbook = new ExcelJS.Workbook();
@@ -252,7 +274,9 @@ async function downloadIllinoisPDL(url) {
   // Get "Published PDL" sheet
   const sheet = workbook.getWorksheet('Published PDL');
   if (!sheet) {
-    throw new Error('Sheet "Published PDL" not found in Illinois PDL Excel file');
+    throw new Error(
+      'Sheet "Published PDL" not found in Illinois PDL Excel file',
+    );
   }
 
   // Convert to array of arrays (row-based)
@@ -260,12 +284,13 @@ async function downloadIllinoisPDL(url) {
   sheet.eachRow((row, rowNumber) => {
     const rowValues = [];
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-      rowValues[colNumber - 1] = cell.value !== null && cell.value !== undefined ? cell.value : '';
+      rowValues[colNumber - 1] =
+        cell.value !== null && cell.value !== undefined ? cell.value : '';
     });
     rows.push(rowValues);
   });
 
-  console.log(`[IL Enrichment] Parsed ${rows.length} rows from Illinois PDL`);
+  console.error(`[IL Enrichment] Parsed ${rows.length} rows from Illinois PDL`);
   return rows;
 }
 
@@ -279,29 +304,50 @@ async function getEnrichedIllinoisFormulary() {
   const nyDataset = getFormularyByState('NY');
   const ohDataset = getFormularyByState('OH');
 
-  return cache.get('IL_ENRICHED_FORMULARY', async () => {
-    // Step 1: Load Illinois PDL (raw Excel rows)
-    const ilRawData = await downloadIllinoisPDL(ilDataset.downloadUrl);
-    const ilDrugs = parseIllinoisPDL(ilRawData);
+  return cache.get(
+    'IL_ENRICHED_FORMULARY',
+    async () => {
+      // Step 1: Load Illinois PDL (raw Excel rows)
+      const ilRawData = await downloadIllinoisPDL(ilDataset.downloadUrl);
+      const ilDrugs = parseIllinoisPDL(ilRawData);
 
-    // Step 2: Load CA, NY, and OH formularies (from cache if available)
-    const caFormulary = await cache.get('CA_FORMULARY', async () => {
-      return downloadAndParseExcel(caDataset.downloadUrl);
-    }, caDataset.cacheTime);
+      // Step 2: Load CA, NY, and OH formularies (from cache if available)
+      const caFormulary = await cache.get(
+        'CA_FORMULARY',
+        async () => {
+          return downloadAndParseExcel(caDataset.downloadUrl);
+        },
+        caDataset.cacheTime,
+      );
 
-    const nyFormulary = await cache.get('NY_FORMULARY', async () => {
-      return downloadAndParseCSV(nyDataset.downloadUrl);
-    }, nyDataset.cacheTime);
+      const nyFormulary = await cache.get(
+        'NY_FORMULARY',
+        async () => {
+          return downloadAndParseCSV(nyDataset.downloadUrl);
+        },
+        nyDataset.cacheTime,
+      );
 
-    const ohFormulary = await cache.get('OH_FORMULARY', async () => {
-      return downloadAndParseJSON(ohDataset.downloadUrl);
-    }, ohDataset.cacheTime);
+      const ohFormulary = await cache.get(
+        'OH_FORMULARY',
+        async () => {
+          return downloadAndParseJSON(ohDataset.downloadUrl);
+        },
+        ohDataset.cacheTime,
+      );
 
-    // Step 3: Enrich IL drugs with cross-state NDC matching
-    const enriched = enrichIllinoisWithCrossStateNDC(ilDrugs, caFormulary, nyFormulary, ohFormulary);
+      // Step 3: Enrich IL drugs with cross-state NDC matching
+      const enriched = enrichIllinoisWithCrossStateNDC(
+        ilDrugs,
+        caFormulary,
+        nyFormulary,
+        ohFormulary,
+      );
 
-    return enriched;
-  }, ilDataset.cacheTime);
+      return enriched;
+    },
+    ilDataset.cacheTime,
+  );
 }
 
 /**
@@ -316,7 +362,7 @@ function searchIllinoisFormulary(data, params) {
   // Filter by NDC (only matches drugs with NDC codes)
   if (params.ndc) {
     const normalizedNDC = params.ndc.replace(/-/g, '');
-    filtered = filtered.filter(row => {
+    filtered = filtered.filter((row) => {
       if (!row.ndc) return false;
       const rowNDC = (row.ndc || '').replace(/-/g, '');
       return rowNDC.includes(normalizedNDC);
@@ -326,38 +372,40 @@ function searchIllinoisFormulary(data, params) {
   // Filter by generic name
   if (params.generic_name) {
     const searchTerm = params.generic_name.toLowerCase();
-    filtered = filtered.filter(row =>
-      (row.generic_name || row.drug_name || '').toLowerCase().includes(searchTerm)
+    filtered = filtered.filter((row) =>
+      (row.generic_name || row.drug_name || '')
+        .toLowerCase()
+        .includes(searchTerm),
     );
   }
 
   // Filter by label/brand name
   if (params.label_name) {
     const searchTerm = params.label_name.toLowerCase();
-    filtered = filtered.filter(row =>
-      (row.label_name || row.drug_name || '').toLowerCase().includes(searchTerm)
+    filtered = filtered.filter((row) =>
+      (row.label_name || row.drug_name || '')
+        .toLowerCase()
+        .includes(searchTerm),
     );
   }
 
   // Filter by prior authorization requirement
   if (params.requires_pa !== undefined) {
-    filtered = filtered.filter(row =>
-      row.prior_authorization === params.requires_pa
+    filtered = filtered.filter(
+      (row) => row.prior_authorization === params.requires_pa,
     );
   }
 
   // Filter by match confidence (high, medium, none)
   if (params.match_confidence) {
-    filtered = filtered.filter(row =>
-      row.match_confidence === params.match_confidence
+    filtered = filtered.filter(
+      (row) => row.match_confidence === params.match_confidence,
     );
   }
 
   // Filter by NDC availability
   if (params.has_ndc !== undefined) {
-    filtered = filtered.filter(row =>
-      (row.ndc !== null) === params.has_ndc
-    );
+    filtered = filtered.filter((row) => (row.ndc !== null) === params.has_ndc);
   }
 
   // Apply limit
@@ -367,5 +415,5 @@ function searchIllinoisFormulary(data, params) {
 
 module.exports = {
   getEnrichedIllinoisFormulary,
-  searchIllinoisFormulary
+  searchIllinoisFormulary,
 };

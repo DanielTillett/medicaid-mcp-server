@@ -101,16 +101,26 @@ function formatDateRange(startDate, endDate) {
  * Maps CSV column names to consistent field names
  */
 function parseEnrollmentData(data) {
-  return data.map(record => ({
+  return data.map((record) => ({
     state: record['State Abbreviation'],
     state_name: record['State Name'],
     reporting_period: record['Reporting Period'], // YYYYMM format
     state_expanded_medicaid: record['State Expanded Medicaid'],
-    total_medicaid_chip_enrollment: parseFloat(record['Total Medicaid and CHIP Enrollment']?.replace(/,/g, '') || 0),
-    total_medicaid_enrollment: parseFloat(record['Total Medicaid Enrollment']?.replace(/,/g, '') || 0),
-    total_chip_enrollment: parseFloat(record['Total CHIP Enrollment']?.replace(/,/g, '') || 0),
-    total_adult_enrollment: parseFloat(record['Total Adult Medicaid Enrollment']?.replace(/,/g, '') || 0),
-    medicaid_chip_child_enrollment: parseFloat(record['Medicaid and CHIP Child Enrollment']?.replace(/,/g, '') || 0)
+    total_medicaid_chip_enrollment: parseFloat(
+      record['Total Medicaid and CHIP Enrollment']?.replace(/,/g, '') || 0,
+    ),
+    total_medicaid_enrollment: parseFloat(
+      record['Total Medicaid Enrollment']?.replace(/,/g, '') || 0,
+    ),
+    total_chip_enrollment: parseFloat(
+      record['Total CHIP Enrollment']?.replace(/,/g, '') || 0,
+    ),
+    total_adult_enrollment: parseFloat(
+      record['Total Adult Medicaid Enrollment']?.replace(/,/g, '') || 0,
+    ),
+    medicaid_chip_child_enrollment: parseFloat(
+      record['Medicaid and CHIP Child Enrollment']?.replace(/,/g, '') || 0,
+    ),
   }));
 }
 
@@ -119,7 +129,7 @@ function parseEnrollmentData(data) {
  * Maps CSV column names to consistent field names
  */
 function parseNADACData(data) {
-  return data.map(record => ({
+  return data.map((record) => ({
     ndc: record['NDC'],
     description: record['NDC Description'],
     nadac_per_unit: parseFloat(record['NADAC Per Unit']) || 0,
@@ -129,10 +139,13 @@ function parseNADACData(data) {
     effective_date: record['Effective Date'],
     explanation_code: record['Explanation Code'],
     classification_for_rate_setting: record['Classification for Rate Setting'],
-    corresponding_generic_nadac: record['Corresponding Generic Drug NADAC Per Unit']
+    corresponding_generic_nadac: record[
+      'Corresponding Generic Drug NADAC Per Unit'
+    ]
       ? parseFloat(record['Corresponding Generic Drug NADAC Per Unit'])
       : null,
-    corresponding_generic_drug_effective_date: record.corresponding_generic_drug_effective_date || null
+    corresponding_generic_drug_effective_date:
+      record.corresponding_generic_drug_effective_date || null,
   }));
 }
 
@@ -140,7 +153,7 @@ function parseNADACData(data) {
  * Parse drug rebate data response
  */
 function parseDrugRebateData(data) {
-  return data.map(record => ({
+  return data.map((record) => ({
     ndc: record.ndc,
     labeler_name: record.labeler_name,
     product_name: record.product_name,
@@ -148,10 +161,12 @@ function parseDrugRebateData(data) {
     units_reimbursed: parseFloat(record.units_reimbursed) || 0,
     number_of_prescriptions: parseFloat(record.number_of_prescriptions) || 0,
     total_amount_reimbursed: parseFloat(record.total_amount_reimbursed) || 0,
-    medicaid_amount_reimbursed: parseFloat(record.medicaid_amount_reimbursed) || 0,
-    non_medicaid_amount_reimbursed: parseFloat(record.non_medicaid_amount_reimbursed) || 0,
+    medicaid_amount_reimbursed:
+      parseFloat(record.medicaid_amount_reimbursed) || 0,
+    non_medicaid_amount_reimbursed:
+      parseFloat(record.non_medicaid_amount_reimbursed) || 0,
     quarter: record.quarter,
-    year: record.year
+    year: record.year,
   }));
 }
 
@@ -171,7 +186,7 @@ function calculateGrowthRate(current, previous) {
 function groupByState(data) {
   const grouped = {};
 
-  data.forEach(record => {
+  data.forEach((record) => {
     const state = record.state || record.stateabbr;
     if (!grouped[state]) {
       grouped[state] = [];
@@ -204,11 +219,57 @@ function getDateMonthsAgo(months) {
  */
 function validateStateCode(state) {
   const validStates = [
-    'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'FL', 'GA',
-    'HI', 'ID', 'IL', 'IN', 'IA', 'KS', 'KY', 'LA', 'ME', 'MD',
-    'MA', 'MI', 'MN', 'MS', 'MO', 'MT', 'NE', 'NV', 'NH', 'NJ',
-    'NM', 'NY', 'NC', 'ND', 'OH', 'OK', 'OR', 'PA', 'RI', 'SC',
-    'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY', 'DC'
+    'AL',
+    'AK',
+    'AZ',
+    'AR',
+    'CA',
+    'CO',
+    'CT',
+    'DE',
+    'FL',
+    'GA',
+    'HI',
+    'ID',
+    'IL',
+    'IN',
+    'IA',
+    'KS',
+    'KY',
+    'LA',
+    'ME',
+    'MD',
+    'MA',
+    'MI',
+    'MN',
+    'MS',
+    'MO',
+    'MT',
+    'NE',
+    'NV',
+    'NH',
+    'NJ',
+    'NM',
+    'NY',
+    'NC',
+    'ND',
+    'OH',
+    'OK',
+    'OR',
+    'PA',
+    'RI',
+    'SC',
+    'SD',
+    'TN',
+    'TX',
+    'UT',
+    'VT',
+    'VA',
+    'WA',
+    'WV',
+    'WI',
+    'WY',
+    'DC',
   ];
 
   if (!state) {
@@ -226,8 +287,8 @@ function formatResponse(data, metadata = {}) {
     data,
     meta: {
       total_count: data.length,
-      ...metadata
-    }
+      ...metadata,
+    },
   };
 }
 
@@ -242,5 +303,5 @@ module.exports = {
   getLatestDate,
   getDateMonthsAgo,
   validateStateCode,
-  formatResponse
+  formatResponse,
 };
