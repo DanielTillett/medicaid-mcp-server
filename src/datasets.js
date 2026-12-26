@@ -245,13 +245,6 @@ function getFormularyByState(state) {
 }
 
 /**
- * Get all datasets by category
- */
-function getDatasetsByCategory(category) {
-  return Object.values(DATASETS).filter((ds) => ds.category === category);
-}
-
-/**
  * List all available datasets
  */
 function listDatasets() {
@@ -265,6 +258,5 @@ module.exports = {
   DATASETS,
   getDataset,
   getFormularyByState,
-  getDatasetsByCategory,
   listDatasets,
 };

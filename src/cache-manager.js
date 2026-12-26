@@ -53,51 +53,6 @@ class CacheManager {
   }
 
   /**
-   * Invalidate specific cache entry
-   * @param {string} key - Cache key to invalidate
-   */
-  invalidate(key) {
-    if (this.memory[key]) {
-      delete this.memory[key];
-      delete this.ttls[key];
-      delete this.metadata[key];
-      console.error(`[Cache INVALIDATE] ${key}`);
-    }
-  }
-
-  /**
-   * Clear all cache entries
-   */
-  clear() {
-    this.memory = {};
-    this.ttls = {};
-    this.metadata = {};
-    console.error('[Cache CLEAR] All entries cleared');
-  }
-
-  /**
-   * Get cache statistics
-   * @returns {Object} Cache stats
-   */
-  getStats() {
-    const entries = Object.keys(this.memory);
-    return {
-      entries: entries.length,
-      totalRecords: entries.reduce(
-        (sum, key) => sum + (this.metadata[key]?.records || 0),
-        0,
-      ),
-      details: entries.map((key) => ({
-        key,
-        records: this.metadata[key]?.records,
-        fetchedAt: this.metadata[key]?.fetchedAt,
-        expiresAt: new Date(this.ttls[key]).toISOString(),
-        isExpired: Date.now() >= this.ttls[key],
-      })),
-    };
-  }
-
-  /**
    * Download CSV file from URL with progress tracking
    * @param {string} url - CSV download URL
    * @param {string} datasetName - Dataset name for logging
