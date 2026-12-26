@@ -1,46 +1,71 @@
-# Unofficial Medicaid MCP Server
+# Unofficial Medicaid MCP server
 
-## BioClaw setup
+Compare state enrolment and look up published drug pricing and rebate records.
 
-Use Node.js 26 or later. Run `npm ci` and `npm test` in this checkout to build and run the offline tests. Start the stdio server with `npm start`.
+Compare the same reporting period and units across states. Check which states returned data.
 
-Federal methods use the Medicaid DKAN API. The NADAC and utilisation files cover 2024 to 2026. Select a publication year with `year`. Price comparisons paginate per search term. Enrollment comparisons default to the latest report for each state. Missing or suppressed amounts are returned as `null`. State formularies are separate downloads.
+## Connect a client
 
+Use Node.js 26 or later. Run these commands in the repository directory.
 
-> Model Context Protocol (MCP) server for Medicaid public data access via data.medicaid.gov and state formularies
+```sh
+npm ci
+npm test
+```
 
-## Features
-
-### State Formulary Coverage
-Access Medicaid formularies for 5 states covering 43% of US Medicaid beneficiaries (32M of 74M):
-- **California** - 40K drugs with NDC codes, prior authorization requirements, tier-based pricing
-- **New York** - 37K drugs with MRA pricing, daily updates, preferred drug lists
-- **Ohio** - 76K drugs with comprehensive step therapy and quantity limit data
-- **Texas** - 4.7K drugs with multi-program pricing (Medicaid, CHIP, specialty programs)
-- **Illinois** - 5.7K drugs with intelligent cross-state NDC enrichment (61.7% coverage)
-
-### Pricing & Utilization Data
-- **NADAC Drug Pricing** - National average drug acquisition costs (1.5M NDCs, weekly updates)
-- **Federal Upper Limits** - Generic drug maximum reimbursement (2.1M records, monthly updates)
-- **Drug Rebate Program** - Manufacturer product information and rebate agreements (~3M records)
-- **State Drug Utilization** - Prescription volume by state, drug, and quarter (5.3M records)
-- **Enrollment Trends** - Monthly Medicaid/CHIP enrollment by state (all 50 states + territories)
-
-
-## Usage
+Replace `/absolute/path/to` with the directory that contains your checkout. Add this entry to your client’s Model Context Protocol (MCP) configuration. The client starts the server over standard input and output.
 
 ```json
 {
   "mcpServers": {
     "medicaid": {
       "command": "node",
-      "args": ["/path/to/medicaid-mcp-server/build/index.js"]
+      "args": [
+        "/absolute/path/to/medicaid-mcp-server/build/index.js"
+      ]
     }
   }
 }
 ```
 
-## API Reference
+## Try a request
+
+Select `medicaid_info` in your MCP client. Pass this JSON as the tool arguments.
+
+```json
+{
+  "method": "get_nadac_pricing",
+  "drug_name": "aspirin",
+  "limit": 1
+}
+```
+
+## Use with BioClaw
+
+Set `MEDICAID_MCP_SERVER_PATH` in BioClaw’s `.env` to the absolute path of this checkout. Run `npm run test:healthcare` from BioClaw to check the [whole suite](https://github.com/DanielTillett/bioclaw/blob/main/docs/servers.md). Prepare the other servers in the suite first.
+
+## Operation reference
+
+The server exposes 1 tool and 10 operations.
+
+### `medicaid_info`
+
+Pass one of these values in `method`. Use `tools/list` to check the input schema. Each row shows the other fields in one example request. A dash means the example used only `method`.
+
+| Method | Example fields |
+| --- | --- |
+| `get_nadac_pricing` | `drug_name`, `limit` |
+| `compare_drug_pricing` | `drug_names`, `limit`, `start_date`, `end_date` |
+| `get_enrollment_trends` | `state`, `limit` |
+| `compare_state_enrollment` | `states`, `month` |
+| `get_drug_rebate_info` | `limit` |
+| `search_state_formulary` | `state`, `ingredient`, `limit` |
+| `get_drug_utilization` | `state`, `year`, `limit` |
+| `get_federal_upper_limits` | `limit` |
+| `list_available_datasets` | — |
+| `search_datasets` | `dataset_id`, `limit` |
+
+## API reference
 
 ### Unified Tool: `medicaid_info`
 
@@ -142,12 +167,11 @@ New York:
 }
 ```
 
-
 ## Federal data
 
 The federal methods use [Medicaid DKAN](https://data.medicaid.gov/about/api). Use `limit` and `offset` for pagination. Compare acquisition prices only after checking the pricing unit, effective date and publication year.
 
-## Data Sources
+## Data sources
 
 | Dataset | Update Frequency | Coverage | Authority |
 |---------|-----------------|----------|-----------|
@@ -158,7 +182,7 @@ The federal methods use [Medicaid DKAN](https://data.medicaid.gov/about/api). Us
 | Drug Utilization | Quarterly | 5.3M records | CMS |
 | Enrollment | Monthly | All states | CMS |
 
-## Query Examples
+## Example queries
 
 ### State Formulary Search
 
@@ -196,7 +220,7 @@ The federal methods use [Medicaid DKAN](https://data.medicaid.gov/about/api). Us
 // Returns IL formulary enriched with NDC codes from CA/NY/OH (61.7% coverage)
 ```
 
-## Use Cases
+## Use cases
 
 **Market Access & Strategy**
 - State formulary coverage analysis and prioritization
