@@ -378,7 +378,7 @@ async function searchStateFormulary(params = {}) {
       requires_pa: params.requires_pa,
       extended_duration: params.extended_duration,
       tier: params.tier,
-      limit: params.limit || 100,
+      limit: data.length,
     });
 
     // Do not infer package size or reimbursement from a product label.
@@ -393,7 +393,7 @@ async function searchStateFormulary(params = {}) {
       program: params.program,
       max_price: params.max_price,
       min_price: params.min_price,
-      limit: params.limit || 100,
+      limit: data.length,
     });
   } else if (stateUpper === 'NY') {
     // New York formulary search
@@ -406,7 +406,7 @@ async function searchStateFormulary(params = {}) {
       is_brand: params.is_brand,
       max_price: params.max_price,
       min_price: params.min_price,
-      limit: params.limit || 100,
+      limit: data.length,
     });
   } else if (stateUpper === 'OH') {
     // Ohio formulary search
@@ -419,7 +419,7 @@ async function searchStateFormulary(params = {}) {
       has_quantity_limit: params.has_quantity_limit,
       is_brand: params.is_brand,
       otc: params.otc,
-      limit: params.limit || 100,
+      limit: data.length,
     });
   } else if (stateUpper === 'IL') {
     // Illinois formulary search (enriched with CA/NY NDC codes)
@@ -430,7 +430,7 @@ async function searchStateFormulary(params = {}) {
       requires_pa: params.requires_pa,
       match_confidence: params.match_confidence,
       has_ndc: params.has_ndc,
-      limit: params.limit || 100,
+      limit: data.length,
     });
   } else {
     throw new Error(`Search not implemented for state: ${stateUpper}`);
@@ -515,8 +515,9 @@ async function searchStateFormulary(params = {}) {
   if (stateUpper === 'IL') {
     stats.with_ndc_count = results.filter((r) => r.ndc !== null).length;
     stats.without_ndc_count = results.filter((r) => r.ndc === null).length;
-    stats.enrichment_rate =
-      ((stats.with_ndc_count / results.length) * 100).toFixed(1) + '%';
+    stats.enrichment_rate = results.length
+      ? ((stats.with_ndc_count / results.length) * 100).toFixed(1) + '%'
+      : null;
     stats.ca_source_count = results.filter((r) => r.ndc_source === 'CA').length;
     stats.ny_source_count = results.filter((r) => r.ndc_source === 'NY').length;
     stats.oh_source_count = results.filter((r) => r.ndc_source === 'OH').length;
@@ -545,7 +546,8 @@ async function searchStateFormulary(params = {}) {
     dataset: dataset.name,
     query_params: params,
     statistics: stats,
-    results: results,
+    returned_count: Math.min(results.length, params.limit || 100),
+    results: results.slice(0, params.limit || 100),
   };
 }
 
