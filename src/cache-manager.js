@@ -5,11 +5,25 @@
  * Implements download, parse, and cache with automatic expiration
  */
 
-const axios = require('axios');
+const axios = require("axios");
+const { AsyncLocalStorage } = require("node:async_hooks");
+const callers = new AsyncLocalStorage();
+
+function subscribe(load, signal) {
+  if (!signal) return load;
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+    load
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", cancel));
+  });
+}
 
 class CacheManager {
   constructor() {
     this.memory = {};
+    this.pending = new Map();
     this.ttls = {};
     this.metadata = {};
   }
@@ -22,6 +36,8 @@ class CacheManager {
    * @returns {Promise<any>} Cached or freshly fetched data
    */
   async get(key, fetchFn, ttl = 3600000) {
+    const signal = callers.getStore();
+    signal?.throwIfAborted();
     // Check if cached and not expired
     if (this.memory[key] && Date.now() < this.ttls[key]) {
       console.error(
@@ -30,7 +46,20 @@ class CacheManager {
       return this.memory[key];
     }
 
-    // Cache miss or expired - fetch new data
+    let load = this.pending.get(key);
+    if (!load) {
+      // The download belongs to the cache, not the first subscriber.
+      load = callers.exit(() =>
+        Promise.resolve()
+          .then(() => this.load(key, fetchFn, ttl))
+          .finally(() => this.pending.delete(key)),
+      );
+      this.pending.set(key, load);
+    }
+    return subscribe(load, signal);
+  }
+
+  async load(key, fetchFn, ttl) {
     console.error(`[Cache MISS] ${key} - fetching...`);
     const startTime = Date.now();
 
@@ -58,7 +87,7 @@ class CacheManager {
    * @param {string} datasetName - Dataset name for logging
    * @returns {Promise<string>} CSV content as string
    */
-  async downloadCSV(url, datasetName = 'dataset') {
+  async downloadCSV(url, datasetName = "dataset") {
     try {
       const response = await axios.get(url, {
         timeout: 300000, // 5 minutes
@@ -98,13 +127,13 @@ class CacheManager {
    * @returns {Array<Object>} Parsed records
    */
   parseCSV(csvData) {
-    const lines = csvData.split('\n').filter((line) => line.trim());
+    const lines = csvData.split("\n").filter((line) => line.trim());
     if (lines.length === 0) {
       return [];
     }
 
     // Parse header
-    const header = lines[0].split(',').map((h) => h.trim().replace(/"/g, ''));
+    const header = lines[0].split(",").map((h) => h.trim().replace(/"/g, ""));
 
     // Parse data rows
     const records = [];
@@ -121,7 +150,7 @@ class CacheManager {
 
       const record = {};
       header.forEach((col, idx) => {
-        record[col] = values[idx]?.trim().replace(/"/g, '') || '';
+        record[col] = values[idx]?.trim().replace(/"/g, "") || "";
       });
       records.push(record);
     }
@@ -135,7 +164,7 @@ class CacheManager {
    */
   _parseCSVLine(line) {
     const values = [];
-    let current = '';
+    let current = "";
     let inQuotes = false;
 
     for (let i = 0; i < line.length; i++) {
@@ -143,9 +172,9 @@ class CacheManager {
 
       if (char === '"') {
         inQuotes = !inQuotes;
-      } else if (char === ',' && !inQuotes) {
+      } else if (char === "," && !inQuotes) {
         values.push(current);
-        current = '';
+        current = "";
       } else {
         current += char;
       }
@@ -173,6 +202,7 @@ class CacheManager {
 const cacheManager = new CacheManager();
 
 module.exports = {
+  callers,
   CacheManager,
   cache: cacheManager,
 };

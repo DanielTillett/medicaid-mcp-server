@@ -192,7 +192,8 @@ const validate = new AjvJsonSchemaValidator().getValidator(
 );
 server.setRequestHandler(ListToolsRequestSchema, async () => catalogue);
 // Handle tool calls
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+const { callers } = require('./cache-manager.js');
+server.setRequestHandler(CallToolRequestSchema, async (request, extra) => callers.run(extra.signal, async () => {
   const { name, arguments: args = {} } = request.params;
 
   if (name !== 'medicaid_info') {
@@ -318,7 +319,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       isError: true,
     };
   }
-});
+}));
 
 // Start the server
 async function main() {
